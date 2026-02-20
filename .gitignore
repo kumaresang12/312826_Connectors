@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.whl
+*.egg
+*.egg-info/
+*.manifest
+*.spec
+
+# TypeScript
+*.tsbuildinfo
+
+# HTML
+*.html
+
+# SCSS
+.sass-cache/
+*.scssc
+
+# Makefile
+*.d
+
+# HCL
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfvars
+*.tfvars.json
