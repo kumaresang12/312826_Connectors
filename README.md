@@ -36,6 +36,79 @@ This repository is structured to ensure efficient navigation and quick access to
 ## Continuous Integration (CI) Pipeline
 As a contributor, you are responsible for the CI pipeline. Ensure that all changes are matching the guidelines in each static branch. Inform the `neu.riai.devops` team about any newly added artifacts that require deployment pipelines into environments.
 
----
+## Features
 
-Thank you for contributing to the Connectors Module! Your efforts help us build a connected and efficient ecosystem.
+- 🔌 **Pre-Built Connectors** - Ready-to-use integrations
+- 🔐 **Secure Auth** - Built-in credential management
+- ♻️ **Connection Pooling** - Efficient resource management
+- 🏥 **Health Checks** - Built-in connection monitoring
+- 🔄 **Retry Logic** - Automatic retry with backoff
+
+## Installation
+
+```bash
+# Base package
+uv add reinvention-ai-connectors
+
+# With specific service support
+uv add "reinvention-ai-connectors[slack,github,notion]"
+```
+
+## Available Connectors
+
+| Connector | Package | Status |
+|-----------|---------|--------|
+| HTTP/REST | built-in | ✅ Stable |
+| Slack | `[slack]` | 🚧 Coming Soon |
+| GitHub | `[github]` | 🚧 Coming Soon |
+| Notion | `[notion]` | 🚧 Coming Soon |
+| Google | `[google]` | 🚧 Coming Soon |
+| AWS | `[aws]` | 🚧 Coming Soon |
+| Azure | `[azure]` | 🚧 Coming Soon |
+
+## Quick Start
+
+```python
+from reinvention_ai_connectors import ConnectorConfig
+from reinvention_ai_connectors.services.http import HttpConnector
+
+config = ConnectorConfig(
+    name="my-api",
+    credentials={"api_key": "your-api-key"},
+    options={"base_url": "https://api.example.com"},
+)
+
+async with HttpConnector(config) as connector:
+    response = await connector.get("/users")
+    print(response.json())
+```
+
+## Custom Connectors
+
+```python
+from reinvention_ai_connectors import BaseConnector, ConnectorConfig
+from reinvention_ai_connectors.registry import register_connector
+
+@register_connector("my-service")
+class MyServiceConnector(BaseConnector):
+    name = "my-service"
+
+    async def connect(self):
+        # Initialize your client
+        self._client = MyClient()
+        self._connected = True
+
+    async def disconnect(self):
+        await self._client.close()
+        self._connected = False
+
+    async def health_check(self):
+        # Implement health check
+        pass
+```
+
+## License
+
+UNLICENSED - Proprietary software of Reinvention.AI
+
+---
