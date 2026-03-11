@@ -4,6 +4,7 @@ Database connection and session management
 
 import os
 import sys
+from typing import AsyncGenerator
 from unittest.mock import MagicMock, AsyncMock
 
 from sqlalchemy import create_engine
@@ -16,17 +17,25 @@ from reinvention_ai_connectors.config import settings
 is_testing = os.getenv('TESTING', 'false').lower() == 'true' or 'pytest' in sys.modules
 
 # Create async engine or mock for testing
+def _make_mock_session_factory():
+    """Return a callable that behaves as an async context manager yielding a mock AsyncSession."""
+    mock_session = MagicMock(spec=AsyncSession)
+    mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session.__aexit__ = AsyncMock(return_value=False)
+    mock_session.close = AsyncMock()
+
+    mock_factory = MagicMock()
+    mock_factory.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_factory.return_value.__aexit__ = AsyncMock(return_value=False)
+    return mock_factory
+
+
 if is_testing:
-    # Create mocked engine and session for testing
     engine = MagicMock()
     engine.__aenter__ = AsyncMock()
     engine.__aexit__ = AsyncMock()
-    
-    mock_session = MagicMock(spec=AsyncSession)
-    mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-    mock_session.__aexit__ = AsyncMock()
-    
-    AsyncSessionLocal = MagicMock(return_value=mock_session)
+
+    AsyncSessionLocal = _make_mock_session_factory()
 else:
     try:
         # Create async engine
@@ -50,17 +59,13 @@ else:
         engine = MagicMock()
         engine.__aenter__ = AsyncMock()
         engine.__aexit__ = AsyncMock()
-        
-        mock_session = MagicMock(spec=AsyncSession)
-        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session.__aexit__ = AsyncMock()
-        
-        AsyncSessionLocal = MagicMock(return_value=mock_session)
+
+        AsyncSessionLocal = _make_mock_session_factory()
 
 Base = declarative_base()
 
 
-async def get_db() -> AsyncSession:
+async def get_db() -> AsyncGenerator[AsyncSession, None]:
     """
     Dependency for getting database session
     """

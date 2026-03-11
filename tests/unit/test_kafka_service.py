@@ -6,7 +6,7 @@ import logging
 import pytest
 from unittest.mock import AsyncMock, patch
 
-from reinvention_ai_connectors.services.kafka_service import KafkaService
+from reinvention_ai_connectors.services.kafka_publish_service import KafkaPublishService as KafkaService
 
 logger = logging.getLogger(__name__)
 

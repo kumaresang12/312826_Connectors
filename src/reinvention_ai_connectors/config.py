@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     VERSION: str = "1.0.0"
     REGION: str = "US-EAST"
     DEBUG: bool = False
+    DISABLE_AUTH: bool = False  # Never set True in production
 
     # Database
     DATABASE_URL: str = "postgresql://postgres-1:postgres-1@localhost:5432/postgres-1"

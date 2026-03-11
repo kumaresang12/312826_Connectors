@@ -9,10 +9,15 @@ import httpx
 from reinvention_ai_connectors.services.retry_service import (
     RetryService,
     RetryExhaustedError,
-    is_retryable_exception
+    is_retryable_exception,
+    HAS_TENACITY
 )
 from reinvention_ai_connectors.schemas.invoke import RetryPolicy
 
+requires_tenacity = pytest.mark.skipif(
+    not HAS_TENACITY,
+    reason="tenacity is not installed",
+)
 
 def test_is_retryable_exception_http_status():
     """Test retryable HTTP status codes"""
@@ -56,7 +61,7 @@ async def test_execute_with_retry_success():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason="Requires tenacity library for retry functionality")
+@requires_tenacity
 async def test_execute_with_retry_success_after_retries():
     """Test successful execution after retries"""
     service = RetryService(default_max_attempts=3)
@@ -75,7 +80,7 @@ async def test_execute_with_retry_success_after_retries():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason="Requires tenacity library for retry functionality")
+@requires_tenacity
 async def test_execute_with_retry_exhausted():
     """Test retry exhausted after max attempts"""
     service = RetryService(default_max_attempts=2)

@@ -20,6 +20,7 @@ from reinvention_ai_connectors.services.invoke_service import InvokeService
 from reinvention_ai_connectors.services.auth_service import get_current_tenant
 from reinvention_ai_connectors.services.retry_service import RetryExhaustedError
 from reinvention_ai_connectors.db_operations.database import get_db
+from reinvention_ai_connectors.config import settings
 
 # Setting up logger
 logger = logging.getLogger(__name__)
@@ -33,8 +34,8 @@ security = HTTPBearer()
 async def invoke_connector(
     request: InvokeRequest,
     stream: bool = False,
-    # tenant_id: str = Depends(get_current_tenant),  # Disabled for testing
     db: AsyncSession = Depends(get_db),
+    _token: Optional[str] = Depends(get_current_tenant) if not settings.DISABLE_AUTH else None,
 ):
     """
     Invoke connector operation with full governance, policy enforcement,
@@ -52,8 +53,7 @@ async def invoke_connector(
     7. Cache response
     8. Publish audit event
     """
-    # Use tenant_id from request body for testing (no auth)
-    tenant_id = request.tenant_id
+    tenant_id = request.tenant_id if settings.DISABLE_AUTH else _token
     invoke_service = InvokeService(db)
 
     if stream:
@@ -170,14 +170,13 @@ async def invoke_connector(
 )
 async def get_invocation(
     invocation_id: str,
-    # tenant_id: str = Depends(get_current_tenant),  # Disabled for testing
     db: AsyncSession = Depends(get_db),
+    _token: Optional[str] = Depends(get_current_tenant) if not settings.DISABLE_AUTH else None,
 ):
     """
     Get invocation status by invocation_id
     """
-    # Skip tenant validation for testing
-    tenant_id = None
+    tenant_id = None if settings.DISABLE_AUTH else _token
 
     invoke_service = InvokeService(db)
 

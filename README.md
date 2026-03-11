@@ -68,43 +68,87 @@ uv add "reinvention-ai-connectors[slack,github,notion]"
 
 ## Quick Start
 
+Invoke a registered connector operation via the REST API:
+
 ```python
-from reinvention_ai_connectors import ConnectorConfig
-from reinvention_ai_connectors.services.http import HttpConnector
+import httpx
+import uuid
 
-config = ConnectorConfig(
-    name="my-api",
-    credentials={"api_key": "your-api-key"},
-    options={"base_url": "https://api.example.com"},
-)
+payload = {
+    "idempotency_key": f"{uuid.uuid4()}-step1-1",
+    "tenant_id": "my-tenant",
+    "region": "US-EAST",
+    "classification": "Internal",
+    "trace_id": str(uuid.uuid4()),
+    "invocation_id": str(uuid.uuid4()),
+    "connector_id": "my-api-connector",
+    "operation": "get_users",
+    "input": {},
+    "token_ref": "my-tenant:my-api-connector:prod",
+}
 
-async with HttpConnector(config) as connector:
-    response = await connector.get("/users")
+async with httpx.AsyncClient(base_url="http://localhost:8000") as client:
+    response = await client.post(
+        "/v1/invoke",
+        json=payload,
+        headers={"Authorization": "Bearer <token>"},
+    )
     print(response.json())
 ```
 
-## Custom Connectors
+Or build and validate the request using the package's Pydantic schemas:
 
 ```python
-from reinvention_ai_connectors import BaseConnector, ConnectorConfig
-from reinvention_ai_connectors.registry import register_connector
+from reinvention_ai_connectors.schemas.invoke import InvokeRequest, InvokeResponse, Region, Classification
+import uuid
 
-@register_connector("my-service")
-class MyServiceConnector(BaseConnector):
-    name = "my-service"
+request = InvokeRequest(
+    idempotency_key=f"{uuid.uuid4()}-step1-1",
+    tenant_id="my-tenant",
+    region=Region.US_EAST,
+    classification=Classification.INTERNAL,
+    trace_id=str(uuid.uuid4()),
+    invocation_id=str(uuid.uuid4()),
+    connector_id="my-api-connector",
+    operation="get_users",
+    input={},
+    token_ref="my-tenant:my-api-connector:prod",
+)
+```
 
-    async def connect(self):
-        # Initialize your client
-        self._client = MyClient()
-        self._connected = True
+## Registering a Connector
 
-    async def disconnect(self):
-        await self._client.close()
-        self._connected = False
+Use the catalog API to register a new connector:
 
-    async def health_check(self):
-        # Implement health check
-        pass
+```python
+import httpx
+from reinvention_ai_connectors.schemas.catalog import ConnectorDescriptor, OperationDescriptor
+
+descriptor = ConnectorDescriptor(
+    name="my-api-connector",
+    version="1.0.0",
+    provider_type="api",
+    auth_type="api_key",
+    transport_type="https",
+    base_url="https://api.example.com",
+    pii_handling="not_supported",
+    operations=[
+        OperationDescriptor(
+            name="get_users",
+            operation_type="read",
+            path="/users",
+            method="GET",
+        )
+    ],
+)
+
+async with httpx.AsyncClient(base_url="http://localhost:8000") as client:
+    response = await client.post(
+        "/v1/catalog/register",
+        json=descriptor.dict(),
+        headers={"Authorization": "Bearer <token>"},
+    )
+    print(response.json())
 ```
 
 ## License
