@@ -36,6 +36,123 @@ This repository is structured to ensure efficient navigation and quick access to
 ## Continuous Integration (CI) Pipeline
 As a contributor, you are responsible for the CI pipeline. Ensure that all changes are matching the guidelines in each static branch. Inform the `neu.riai.devops` team about any newly added artifacts that require deployment pipelines into environments.
 
----
+## Features
 
-Thank you for contributing to the Connectors Module! Your efforts help us build a connected and efficient ecosystem.
+- 🔌 **Pre-Built Connectors** - Ready-to-use integrations
+- 🔐 **Secure Auth** - Built-in credential management
+- ♻️ **Connection Pooling** - Efficient resource management
+- 🏥 **Health Checks** - Built-in connection monitoring
+- 🔄 **Retry Logic** - Automatic retry with backoff
+
+## Installation
+
+```bash
+# Base package
+uv add reinvention-ai-connectors
+
+# With specific service support
+uv add "reinvention-ai-connectors[slack,github,notion]"
+```
+
+## Available Connectors
+
+| Connector | Package | Status |
+|-----------|---------|--------|
+| HTTP/REST | built-in | ✅ Stable |
+| Slack | `[slack]` | 🚧 Coming Soon |
+| GitHub | `[github]` | 🚧 Coming Soon |
+| Notion | `[notion]` | 🚧 Coming Soon |
+| Google | `[google]` | 🚧 Coming Soon |
+| AWS | `[aws]` | 🚧 Coming Soon |
+| Azure | `[azure]` | 🚧 Coming Soon |
+
+## Quick Start
+
+Invoke a registered connector operation via the REST API:
+
+```python
+import httpx
+import uuid
+
+payload = {
+    "idempotency_key": f"{uuid.uuid4()}-step1-1",
+    "tenant_id": "my-tenant",
+    "region": "US-EAST",
+    "classification": "Internal",
+    "trace_id": str(uuid.uuid4()),
+    "invocation_id": str(uuid.uuid4()),
+    "connector_id": "my-api-connector",
+    "operation": "get_users",
+    "input": {},
+    "token_ref": "my-tenant:my-api-connector:prod",
+}
+
+async with httpx.AsyncClient(base_url="http://localhost:8000") as client:
+    response = await client.post(
+        "/v1/invoke",
+        json=payload,
+        headers={"Authorization": "Bearer <token>"},
+    )
+    print(response.json())
+```
+
+Or build and validate the request using the package's Pydantic schemas:
+
+```python
+from reinvention_ai_connectors.schemas.invoke import InvokeRequest, InvokeResponse, Region, Classification
+import uuid
+
+request = InvokeRequest(
+    idempotency_key=f"{uuid.uuid4()}-step1-1",
+    tenant_id="my-tenant",
+    region=Region.US_EAST,
+    classification=Classification.INTERNAL,
+    trace_id=str(uuid.uuid4()),
+    invocation_id=str(uuid.uuid4()),
+    connector_id="my-api-connector",
+    operation="get_users",
+    input={},
+    token_ref="my-tenant:my-api-connector:prod",
+)
+```
+
+## Registering a Connector
+
+Use the catalog API to register a new connector:
+
+```python
+import httpx
+from reinvention_ai_connectors.schemas.catalog import ConnectorDescriptor, OperationDescriptor
+
+descriptor = ConnectorDescriptor(
+    name="my-api-connector",
+    version="1.0.0",
+    provider_type="api",
+    auth_type="api_key",
+    transport_type="https",
+    base_url="https://api.example.com",
+    pii_handling="not_supported",
+    operations=[
+        OperationDescriptor(
+            name="get_users",
+            operation_type="read",
+            path="/users",
+            method="GET",
+        )
+    ],
+)
+
+async with httpx.AsyncClient(base_url="http://localhost:8000") as client:
+    response = await client.post(
+        "/v1/catalog/register",
+        json=descriptor.dict(),
+        headers={"Authorization": "Bearer <token>"},
+    )
+    print(response.json())
+```
+
+## License
+
+UNLICENSED - Proprietary software of Reinvention.AI
+
+---

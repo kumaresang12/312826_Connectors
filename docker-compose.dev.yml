@@ -1,0 +1,217 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# Docker Compose for Development
+# Hot-reload enabled with volume mounts for code changes
+# ═══════════════════════════════════════════════════════════════════════════
+
+version: '3.8'
+
+services:
+  # ═════════════════════════════════════════════════════════════════════════
+  # Development Application Service (with hot-reload)
+  # ═════════════════════════════════════════════════════════════════════════
+  connectors-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dependencies
+    container_name: reinvention-connectors-dev
+    command: >
+      sh -c "python -m uvicorn reinvention_ai_connectors.main:app 
+             --host 0.0.0.0 
+             --port 8004 
+             --reload 
+             --log-level debug"
+    ports:
+      - '8004:8004'
+    environment:
+      # Application
+      APP_NAME: 'Connectors API (Dev)'
+      VERSION: '1.0.0-dev'
+      REGION: 'US-EAST'
+      DEBUG: 'true'
+
+      # Database
+      DATABASE_URL: 'postgresql://connectors:connectors_password@postgres:5432/connectors_db'
+      DB_POOL_SIZE: '5'
+      DB_MAX_OVERFLOW: '10'
+
+      # Redis
+      REDIS_URL: 'redis://:redis_password@redis:6379/0'
+      REDIS_IDEMPOTENCY_TTL: '3600'
+
+      # OPA
+      OPA_URL: 'http://opa:8181'
+      OPA_TIMEOUT: '5'
+      OPA_POLICY_DECISION_PATH: 'connectors/allowlist'
+
+      # Vault
+      VAULT_URL: 'http://vault:8200'
+      VAULT_ROLE: 'connectors-role'
+      VAULT_TIMEOUT: '5'
+
+      # Kafka
+      KAFKA_BOOTSTRAP_SERVERS: 'kafka:9092'
+      KAFKA_TOPIC_PREFIX: 'connectors'
+
+      # Security
+      JWT_SECRET_KEY: 'dev-secret-key-not-for-production'
+      JWT_ALGORITHM: 'HS256'
+      ALLOWED_ORIGINS: '*'
+
+      # Response Filtering
+      MAX_PAYLOAD_SIZE_MB: '10'
+      PII_DETECTION_ENABLED: 'true'
+
+      # Performance
+      REQUEST_TIMEOUT_SECONDS: '30'
+      MAX_REQUEST_TIMEOUT: '300'
+
+    volumes:
+      # Mount source code for hot-reload
+      - ./src:/app/src
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+    networks:
+      - connectors-dev-network
+
+    restart: unless-stopped
+
+  # ═════════════════════════════════════════════════════════════════════════
+  # PostgreSQL Database
+  # ═════════════════════════════════════════════════════════════════════════
+  postgres:
+    image: postgres:16-alpine
+    container_name: connectors-postgres-dev
+    ports:
+      - '5433:5432'
+    environment:
+      POSTGRES_USER: connectors
+      POSTGRES_PASSWORD: connectors_password
+      POSTGRES_DB: connectors_db
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres-dev-data:/var/lib/postgresql/data
+      - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    networks:
+      - connectors-dev-network
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U connectors -d connectors_db']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ═════════════════════════════════════════════════════════════════════════
+  # Redis Cache
+  # ═════════════════════════════════════════════════════════════════════════
+  redis:
+    image: redis:7-alpine
+    container_name: connectors-redis-dev
+    ports:
+      - '6380:6379'
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-dev-data:/data
+    networks:
+      - connectors-dev-network
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  # ═════════════════════════════════════════════════════════════════════════
+  # Open Policy Agent (OPA)
+  # ═════════════════════════════════════════════════════════════════════════
+  opa:
+    image: openpolicyagent/opa:latest-rootless
+    container_name: connectors-opa-dev
+    ports:
+      - '8181:8181'
+    command:
+      - 'run'
+      - '--server'
+      - '--addr=0.0.0.0:8181'
+      - '--log-level=debug'
+      - '/policies'
+    volumes:
+      - ./src/reinvention_ai_connectors/opa:/policies:ro
+    networks:
+      - connectors-dev-network
+    restart: unless-stopped
+
+  # ═════════════════════════════════════════════════════════════════════════
+  # HashiCorp Vault (Development Mode)
+  # ═════════════════════════════════════════════════════════════════════════
+  vault:
+    image: hashicorp/vault:latest
+    container_name: connectors-vault-dev
+    ports:
+      - '8200:8200'
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: 'dev-root-token'
+      VAULT_DEV_LISTEN_ADDRESS: '0.0.0.0:8200'
+    cap_add:
+      - IPC_LOCK
+    networks:
+      - connectors-dev-network
+    restart: unless-stopped
+
+  # ═════════════════════════════════════════════════════════════════════════
+  # PgAdmin (Database Management UI)
+  # ═════════════════════════════════════════════════════════════════════════
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: connectors-pgadmin-dev
+    ports:
+      - '5050:80'
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@reinvention.ai
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+    volumes:
+      - pgadmin-dev-data:/var/lib/pgadmin
+    networks:
+      - connectors-dev-network
+    restart: unless-stopped
+
+  # ═════════════════════════════════════════════════════════════════════════
+  # Redis Commander (Redis Management UI)
+  # ═════════════════════════════════════════════════════════════════════════
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: connectors-redis-commander-dev
+    ports:
+      - '8082:8081'
+    environment:
+      REDIS_HOSTS: local:redis:6379
+    networks:
+      - connectors-dev-network
+    restart: unless-stopped
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Networks
+# ═══════════════════════════════════════════════════════════════════════════
+networks:
+  connectors-dev-network:
+    driver: bridge
+    name: reinvention-connectors-dev-network
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Volumes
+# ═══════════════════════════════════════════════════════════════════════════
+volumes:
+  postgres-dev-data:
+    name: connectors-postgres-dev-data
+  redis-dev-data:
+    name: connectors-redis-dev-data
+  pgadmin-dev-data:
+    name: connectors-pgadmin-dev-data

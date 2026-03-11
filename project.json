@@ -1,0 +1,48 @@
+{
+  "name": "reinvention-ai-connectors",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "packages/connectors/src",
+  "projectType": "library",
+  "tags": ["scope:connectors", "type:product", "lang:python"],
+  "implicitDependencies": ["reinvention-ai-integration-hub"],
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "outputs": ["{projectRoot}/dist"],
+      "options": {
+        "command": "uv build",
+        "cwd": "packages/connectors"
+      },
+      "dependsOn": ["^build"]
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "uv run pytest tests/ -v",
+        "cwd": "packages/connectors"
+      }
+    },
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "ruff check src/ tests/ && ruff format --check src/ tests/",
+        "cwd": "packages/connectors"
+      }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "uv run mypy src/",
+        "cwd": "packages/connectors"
+      }
+    },
+    "clean": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "rm -rf dist/ .pytest_cache/ .mypy_cache/ .ruff_cache/ *.egg-info/",
+        "cwd": "packages/connectors"
+      }
+    }
+  }
+}
+

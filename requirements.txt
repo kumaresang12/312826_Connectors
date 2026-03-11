@@ -1,0 +1,41 @@
+# Core dependencies
+fastapi>=0.105.0
+uvicorn[standard]>=0.35
+pydantic[email]>=2.11.7
+pydantic-settings>=2.5.2
+fastmcp==2.14.0
+
+# Database
+sqlalchemy==2.0.23
+asyncpg==0.29.0
+alembic==1.12.1
+psycopg2-binary==2.9.9 
+
+# Redis
+redis==5.0.1
+hiredis==2.2.3
+
+# HTTP clients
+httpx>=0.28.1
+aiohttp==3.9.1
+
+# Security & Authentication
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+python-multipart>=0.0.9
+
+# Validation
+jsonschema==4.20.0
+
+# Kafka (Events)
+aiokafka==0.10.0
+kafka-python==2.0.2
+
+# Logging & Observability
+structlog==23.2.0
+opentelemetry-api>=1.30.0
+opentelemetry-sdk>=1.30.0
+opentelemetry-instrumentation-fastapi>=0.42b0
+
+# Retry & Resilience
+tenacity>=8.0.0
