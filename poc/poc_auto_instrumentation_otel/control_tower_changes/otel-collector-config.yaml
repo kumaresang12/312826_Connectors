@@ -1,0 +1,118 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# OpenTelemetry Collector Configuration - Control Tower Central Collector
+# Receives telemetry from Control Tower services AND Connectors edge collector
+# ═══════════════════════════════════════════════════════════════════════════
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Batch processing for efficiency
+  batch:
+    timeout: 30s
+    send_batch_size: 5000
+    send_batch_max_size: 10000
+  
+  # Add resource attributes
+  resource:
+    attributes:
+      - key: service.namespace
+        value: reinvention-ai
+        action: upsert
+      - key: deployment.environment
+        value: production
+        action: upsert
+      - key: collector.type
+        value: central
+        action: upsert
+  
+  # Memory limiter to prevent OOM
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 1024
+    spike_limit_mib: 256
+  
+  # Resource detection
+  resourcedetection:
+    detectors: [env, system, docker]
+    timeout: 5s
+
+exporters:
+  # Debug console output (for POC visibility)
+  debug:
+    verbosity: detailed
+    sampling_initial: 10
+    sampling_thereafter: 500
+  
+  # Export traces to Jaeger
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+  
+  # Export logs to Loki using OTLP HTTP exporter
+  # Note: Loki accepts OTLP format via its OTLP endpoint
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+    tls:
+      insecure: true
+  
+  # Export metrics to Prometheus via Remote Write API
+  prometheusremotewrite:
+    endpoint: http://control-tower-prometheus:9090/api/v1/write
+    tls:
+      insecure: true
+    timeout: 30s
+    resource_to_telemetry_conversion:
+      enabled: true
+  
+  # Optional: Export to Kafka for long-term storage
+  # kafka:
+  #   brokers:
+  #     - kafka:29092
+  #   topic: otel-telemetry
+  #   encoding: otlp_proto
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  pprof:
+    endpoint: 0.0.0.0:1777
+  zpages:
+    endpoint: 0.0.0.0:55679
+
+service:
+  extensions: [health_check, pprof, zpages]
+  
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch, resource]
+      exporters: [debug, otlp/jaeger]
+    
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch, resource]
+      exporters: [debug, prometheusremotewrite]
+    
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch, resource]
+      exporters: [debug, otlphttp/loki]
+
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      level: detailed
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888

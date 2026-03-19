@@ -1,0 +1,177 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+    container_name: reinvention_ai-api
+    restart: unless-stopped
+    ports:
+      - '8000:8000'
+    environment:
+      - DATABASE_URL=postgresql://reinvention_ai:reinvention_ai@db:5432/reinvention_ai
+      - REDIS_URL=redis://redis:6379/0
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=reinvention_ai
+      - MINIO_SECRET_KEY=reinvention_ai
+      - MINIO_BUCKET_NAME=artifacts-us-east
+      - MCP_URL=http://mcp-server:8025
+      
+      # OpenTelemetry Configuration (Auto-instrumentation for distributed tracing)
+      - OTEL_SERVICE_NAME=tools-api
+      - OTEL_TRACES_EXPORTER=otlp
+      - OTEL_METRICS_EXPORTER=otlp
+      - OTEL_LOGS_EXPORTER=otlp
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://tools-otel-collector:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+      - OTEL_RESOURCE_ATTRIBUTES=service.namespace=reinvention-ai,deployment.environment=production,service.product=tools
+      - OTEL_LOG_LEVEL=info
+      - OTEL_PYTHON_INSTRUMENTATIONS=httpx,fastapi,sqlalchemy,redis
+      - OTEL_PYTHON_INSTRUMENTATION_HTTPX_CAPTURE_HEADERS_SANITIZE_FIELDS=authorization,cookie,x-api-key,x-auth-token
+      - OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED=true
+      - OTEL_PYTHON_LOG_LEVEL=info
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      tools-otel-collector:
+        condition: service_started
+    volumes:
+      - .:/app
+    networks:
+      - tools-network
+      - connectors-network
+
+  db:
+    image: postgres:16-alpine
+    container_name: skyhigh-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: reinvention_ai
+      POSTGRES_PASSWORD: reinvention_ai
+      POSTGRES_DB: reinvention_ai
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - '6025:5432'
+    networks:
+      - tools-network
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U reinvention_ai']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: reinvention_ai-redis
+    restart: unless-stopped
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    networks:
+      - tools-network
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: reinvention_ai
+      MINIO_ROOT_PASSWORD: reinvention_ai
+    ports:
+      - 9000:9000
+      - 9001:9001
+    volumes:
+      - minio_data:/data
+    networks:
+      - tools-network
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:9000/minio/health/live']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  mcp-server:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.mcp
+    container_name: tools-mcp-server
+    restart: unless-stopped
+    ports:
+      - '8025:8025'
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      tools-otel-collector:
+        condition: service_started
+    volumes:
+      - .:/app
+    environment:
+      # Application
+      - DATABASE_URL=postgresql://reinvention_ai:reinvention_ai@db:5432/reinvention_ai
+      - REDIS_URL=redis://redis:6379/0
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_PUBLIC_ENDPOINT=44.201.20.206:9000
+      - MINIO_ACCESS_KEY=reinvention_ai
+      - MINIO_SECRET_KEY=reinvention_ai
+      - MINIO_BUCKET=artifacts-us-east
+      - MINIO_PRESIGN_EXPIRES=43200
+      - MINIO_SECURE=false
+      - MCP_REGISTER_STANDARD_TOOLS_FROM_DB=true
+      
+      # LLM Configuration
+      - LLM_API_BASE=https://riai-sandbox-eus2-openai.openai.azure.com/
+      - LLM_API_KEY=${LLM_API_KEY}
+      - LLM_MODEL=${LLM_MODEL}
+      - LLM_API_VERSION=2024-12-01-preview
+      - LLM_DEPLOYMENT=gpt-5.2-chat
+      - LLM_TEMPERATURE=1
+    networks:
+      - tools-network
+      - connectors-network
+
+  # OpenTelemetry Collector (Edge Collector for Tools)
+  tools-otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: tools-otel-collector
+    command: ['--config=/etc/otel/config.yaml']
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otel/config.yaml:ro
+    ports:
+      - '6317:4317'   # OTLP gRPC
+      - '6318:4318'   # OTLP HTTP
+      - '9889:8888'   # Prometheus metrics
+    networks:
+      - tools-network
+      - connectors-network
+      - control-tower_default
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data: null
+
+networks:
+  tools-network:
+    driver: bridge
+    name: reinvention-tools-network
+  
+  connectors-network:
+    external: true
+    name: reinvention-connectors-network
+  
+  control-tower_default:
+    external: true
+    name: control-tower_default

@@ -1,0 +1,59 @@
+# Core API & MCP (mcp_server)
+fastapi
+fastmcp
+uvicorn
+starlette
+
+# DB (mcp_server/db)
+sqlalchemy
+asyncpg
+psycopg2-binary
+
+# Storage & cache
+minio
+redis
+
+# Config & validation (config, pydantic models)
+pydantic
+pydantic-settings
+python-dotenv
+
+# HTTP & schemas (tool_handler, schema_loader, httpx clients)
+httpx
+jsonschema
+pyyaml
+
+# Logging
+structlog
+
+# OpenTelemetry Auto-Instrumentation
+opentelemetry-api>=1.30.0
+opentelemetry-sdk>=1.30.0
+opentelemetry-distro>=0.42b0
+opentelemetry-instrumentation>=0.42b0
+opentelemetry-instrumentation-fastapi>=0.42b0
+opentelemetry-instrumentation-httpx>=0.42b0
+opentelemetry-instrumentation-sqlalchemy>=0.42b0
+opentelemetry-instrumentation-redis>=0.42b0
+opentelemetry-exporter-otlp-proto-grpc>=1.21.0
+
+# Documents (correlated_summary, docx_to_txt, text_to_pptx, excel_analyser, ppt/render)
+python-pptx
+python-docx
+pdfplumber
+pandas
+openpyxl
+xlrd
+
+# LLM (llm/calls, correlated_summary, 3_analyze_excel)
+litellm
+openai
+
+# Optional: LLM provider SDKs (litellm can use these)
+groq
+anthropic
+
+# Dev / test
+pytest
+pytest-asyncio
+pytest-mock
