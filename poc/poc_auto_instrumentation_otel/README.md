@@ -2,6 +2,10 @@
 
 **This directory contains working POC files for OpenTelemetry auto-instrumentation setup**
 
+> **Note:** This POC requires the following repositories:
+> - **Tools Repository:** https://github.com/Accenture-NEU/312826_Tools
+> - **Control Tower Repository:** https://github.com/Accenture-NEU/312826_Control-Tower
+
 ---
 
 ## Directory Structure

@@ -31,16 +31,16 @@ logging.basicConfig(level=logging.INFO)
 
 async def init_db():
     try:
-        print(
+        logger.info(
             f"Attempting to connect to database: {settings.DATABASE_URL.split('@')[-1]}"
         )
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-        print(
+        logger.info(
             "Database connection successful and tables created/verified."
         )
     except Exception as e:
-        print(f"Database connection failed: {str(e)}")
+        logger.exception(f"Database connection failed: {str(e)}")
         raise
 
 
@@ -84,7 +84,13 @@ async def health_check():
 
 @app.get("/health/ready")
 async def readiness_check():
-    """Readiness check endpoint"""
+    """
+    Readiness check endpoint
+
+    NOTE: This is a dummy/stub endpoint for POC purposes only.
+    All dependencies are hardcoded as True without performing actual checks.
+    In production, implement real connectivity checks for DB, Redis, S3, etc.
+    """
     return {
         "status": "ready",
         "dependencies": {

@@ -1,8 +1,8 @@
 # Core API & MCP (mcp_server)
 fastapi
-fastmcp
+# fastmcp
 uvicorn
-starlette
+# starlette
 
 # DB (mcp_server/db)
 sqlalchemy

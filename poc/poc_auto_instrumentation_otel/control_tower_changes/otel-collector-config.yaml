@@ -36,11 +36,6 @@ processors:
     check_interval: 1s
     limit_mib: 1024
     spike_limit_mib: 256
-  
-  # Resource detection
-  resourcedetection:
-    detectors: [env, system, docker]
-    timeout: 5s
 
 exporters:
   # Debug console output (for POC visibility)
