@@ -1,0 +1,301 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# Docker Compose for Connectors Service
+# Includes all required infrastructure: PostgreSQL, Redis, OPA, Vault, Kafka
+# ═══════════════════════════════════════════════════════════════════════════
+
+version: '3.8'
+
+services:
+  # ═════════════════════════════════════════════════════════════════════════
+  # Application Service
+  # ═════════════════════════════════════════════════════════════════════════
+  connectors:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: reinvention-connectors
+    ports:
+      - '8004:8004'
+    environment:
+      # Application
+      APP_NAME: 'Connectors API'
+      VERSION: '1.0.0'
+      REGION: 'US-EAST'
+      DEBUG: 'false'
+      DISABLE_AUTH: 'true'  # Disable auth for testing
+
+      # Database
+      DATABASE_URL: 'postgresql://connectors:connectors_password@postgres:5432/connectors_db'
+      DB_POOL_SIZE: '10'
+      DB_MAX_OVERFLOW: '20'
+
+      # Redis
+      REDIS_URL: 'redis://:redis_password@connectors-redis:6379/0'
+      REDIS_IDEMPOTENCY_TTL: '3600'
+
+      # OPA
+      OPA_URL: 'http://opa:8181'
+      OPA_TIMEOUT: '5'
+      OPA_POLICY_DECISION_PATH: 'connectors/allowlist'
+
+      # Vault
+      VAULT_URL: 'http://vault:8200'
+      VAULT_ROLE: 'connectors-role'
+      VAULT_TIMEOUT: '5'
+
+      # Kafka
+      KAFKA_BOOTSTRAP_SERVERS: 'control-tower-kafka:29092'
+      KAFKA_TOPIC_PREFIX: 'connectors'
+
+      # Security
+      JWT_SECRET_KEY: '${JWT_SECRET_KEY:-change-this-in-production}'
+      JWT_ALGORITHM: 'HS256'
+      ALLOWED_ORIGINS: '*'
+
+      # Response Filtering
+      MAX_PAYLOAD_SIZE_MB: '10'
+      PII_DETECTION_ENABLED: 'true'
+
+      # Performance
+      REQUEST_TIMEOUT_SECONDS: '30'
+      MAX_REQUEST_TIMEOUT: '300'
+
+      # Tools API Integration (for testing distributed tracing)
+      TOOLS_API_URL: 'http://reinvention_ai-api:8000'
+      TOOLS_API_TIMEOUT: '10'
+
+      # OpenTelemetry Configuration
+      OTEL_SERVICE_NAME: 'connectors'
+      OTEL_TRACES_EXPORTER: 'otlp'
+      OTEL_METRICS_EXPORTER: 'otlp'
+      OTEL_LOGS_EXPORTER: 'otlp'
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'http://connectors-otel-collector:4317'
+      OTEL_EXPORTER_OTLP_PROTOCOL: 'grpc'
+      OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED: 'true'
+      OTEL_RESOURCE_ATTRIBUTES: 'service.namespace=reinvention-ai,deployment.environment=production,service.product=connectors'
+      OTEL_LOG_LEVEL: 'info'
+      OTEL_PYTHON_INSTRUMENTATIONS: 'httpx,fastapi,sqlalchemy,redis'
+      OTEL_PYTHON_INSTRUMENTATION_HTTPX_CAPTURE_HEADERS_SANITIZE_FIELDS: 'authorization,cookie,x-api-key,x-auth-token'
+      OTEL_PYTHON_LOG_LEVEL: 'info'
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      connectors-otel-collector:
+        condition: service_started
+
+    networks:
+      - connectors-network
+      - control-tower_default
+
+    restart: unless-stopped
+
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:8004/health']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # ═════════════════════════════════════════════════════════════════════════
+  # PostgreSQL Database
+  # ═════════════════════════════════════════════════════════════════════════
+  postgres:
+    image: postgres:16-alpine
+    container_name: connectors-postgres
+    ports:
+      - '5433:5432'
+    environment:
+      POSTGRES_USER: connectors
+      POSTGRES_PASSWORD: connectors_password
+      POSTGRES_DB: connectors_db
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    networks:
+      - connectors-network
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U connectors -d connectors_db']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ═════════════════════════════════════════════════════════════════════════
+  # Redis Cache
+  # ═════════════════════════════════════════════════════════════════════════
+  redis:
+    image: redis:7-alpine
+    container_name: connectors-redis
+    ports:
+      - '6380:6379'
+    command: redis-server --appendonly yes --requirepass redis_password
+    volumes:
+      - redis-data:/data
+    networks:
+      - connectors-network
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD', 'redis-cli', '--raw', 'incr', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  # ═════════════════════════════════════════════════════════════════════════
+  # Open Policy Agent (OPA)
+  # ═════════════════════════════════════════════════════════════════════════
+  # opa:
+  #   image: openpolicyagent/opa:latest-rootless
+  #   container_name: connectors-opa
+  #   ports:
+  #     - "8181:8181"
+  #   command:
+  #     - "run"
+  #     - "--server"
+  #     - "--addr=0.0.0.0:8181"
+  #     - "--log-level=info"
+  #     - "/policies"
+  #   volumes:
+  #     - ./src/reinvention_ai_connectors/opa:/policies:ro
+  #   networks:
+  #     - connectors-network
+  #   restart: unless-stopped
+  #   healthcheck:
+  #     test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8181/health"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 3
+
+  # ═════════════════════════════════════════════════════════════════════════
+  # HashiCorp Vault (Development Mode)
+  # ═════════════════════════════════════════════════════════════════════════
+  # vault:
+  #   image: hashicorp/vault:latest
+  #   container_name: connectors-vault
+  #   ports:
+  #     - "8200:8200"
+  #   environment:
+  #     VAULT_DEV_ROOT_TOKEN_ID: "dev-root-token"
+  #     VAULT_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
+  #   cap_add:
+  #     - IPC_LOCK
+  #   networks:
+  #     - connectors-network
+  #   restart: unless-stopped
+  #   healthcheck:
+  #     test: ["CMD", "vault", "status"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 3
+
+  # ═════════════════════════════════════════════════════════════════════════
+  # Apache Kafka (Optional - for event streaming)
+  # ═════════════════════════════════════════════════════════════════════════
+  # zookeeper:
+  #   image: confluentinc/cp-zookeeper:7.5.0
+  #   container_name: connectors-zookeeper
+  #   environment:
+  #     ZOOKEEPER_CLIENT_PORT: 2181
+  #     ZOOKEEPER_TICK_TIME: 2000
+  #   networks:
+  #     - connectors-network
+  #   restart: unless-stopped
+
+  # kafka:
+  #   image: confluentinc/cp-kafka:7.5.0
+  #   container_name: connectors-kafka
+  #   ports:
+  #     - "9092:9092"
+  #     - "9094:9094"
+  #   environment:
+  #     KAFKA_BROKER_ID: 1
+  #     KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+  #     KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:9094
+  #     KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+  #     KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  #     KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+  #     KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+  #   depends_on:
+  #     - zookeeper
+  #   networks:
+  #     - connectors-network
+  #   restart: unless-stopped
+  #   healthcheck:
+  #     test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+  #     interval: 30s
+  #     timeout: 10s
+  #     retries: 3
+  #     start_period: 40s
+
+  # ═════════════════════════════════════════════════════════════════════════
+  # PgAdmin (Optional - Database Management UI)
+  # ═════════════════════════════════════════════════════════════════════════
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: connectors-pgadmin
+    ports:
+      - '5050:80'
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@reinvention.ai
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+    volumes:
+      - pgadmin-data:/var/lib/pgadmin
+    networks:
+      - connectors-network
+    restart: unless-stopped
+    profiles:
+      - tools
+
+  # ═════════════════════════════════════════════════════════════════════════
+  # OpenTelemetry Collector (Edge Collector for Connectors)
+  # ═════════════════════════════════════════════════════════════════════════
+  connectors-otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: connectors-otel-collector
+    command: ['--config=/etc/otel/config.yaml']
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otel/config.yaml:ro
+    ports:
+      - '5317:4317'   # OTLP gRPC (different host port to avoid conflict with Jaeger)
+      - '5318:4318'   # OTLP HTTP
+      - '9888:8888'   # Prometheus metrics
+    networks:
+      - connectors-network
+      - control-tower_default
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD', 'wget', '--spider', '-q', 'http://localhost:13133/']
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Networks
+# ═══════════════════════════════════════════════════════════════════════════
+networks:
+  connectors-network:
+    driver: bridge
+    name: reinvention-connectors-network
+
+  control-tower_default: # Added external network
+    external: true
+    name: control-tower_default
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Volumes
+# ═══════════════════════════════════════════════════════════════════════════
+volumes:
+  postgres-data:
+    name: connectors-postgres-data
+  redis-data:
+    name: connectors-redis-data
+  pgadmin-data:
+    name: connectors-pgadmin-data

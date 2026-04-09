@@ -1,0 +1,391 @@
+services:
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Infrastructure Services
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: control-tower-zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+      ZOOKEEPER_4LW_COMMANDS_WHITELIST: "ruok,stat,srvr"
+    ports:
+      - "2181:2181"
+    networks:
+      - default
+      - control-tower_default
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: control-tower-kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://control-tower-kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    networks:
+      - default
+      - control-tower_default
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  timescaledb:
+    image: timescale/timescaledb:latest-pg14
+    container_name: control-tower-timescaledb
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: pass
+      POSTGRES_DB: control_tower_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - timescaledb_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user -d control_tower_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio
+    container_name: control-tower-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: control-tower-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: control-tower-prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--web.enable-remote-write-receiver'
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - hub-consumer
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Control Tower Product Services (Main API + Specialized Consumers)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  # 1. Main API Service
+  api:
+    build:
+      context: ../..
+      dockerfile: packages/control-tower/Dockerfile
+    image: reinvention/control-tower:latest
+    container_name: control-tower-api
+    ports:
+      - "8005:8005"
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - DATABASE_URL=postgresql+asyncpg://user:pass@timescaledb:5432/control_tower_db
+      - S3_ENDPOINT_URL=http://minio:9000
+      - AWS_ACCESS_KEY_ID=minioadmin
+      - AWS_SECRET_ACCESS_KEY=minioadmin
+      - DISABLE_CONSUMER=true
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  # 2. Hub Consumer
+  hub-consumer:
+    image: reinvention/control-tower:latest
+    container_name: control-tower-hub-consumer
+    ports:
+      - "8006:8005"
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - DATABASE_URL=postgresql+asyncpg://user:pass@timescaledb:5432/control_tower_db
+      - S3_ENDPOINT_URL=http://minio:9000
+      - AWS_ACCESS_KEY_ID=minioadmin
+      - AWS_SECRET_ACCESS_KEY=minioadmin
+      - KAFKA_TOPICS=^hub\..*
+      - KAFKA_CONSUMER_GROUP=ct-hub-group
+      - HUB_API_URL=${HUB_API_URL:-http://mock-platform:8080/hub}
+      - DOMAIN=hub
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  # 3. Tools Consumer
+  tools-consumer:
+    image: reinvention/control-tower:latest
+    container_name: control-tower-tools-consumer
+    ports:
+      - "8007:8005"
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - DATABASE_URL=postgresql+asyncpg://user:pass@timescaledb:5432/control_tower_db
+      - S3_ENDPOINT_URL=http://minio:9000
+      - AWS_ACCESS_KEY_ID=minioadmin
+      - AWS_SECRET_ACCESS_KEY=minioadmin
+      - KAFKA_TOPICS=^tools\..*
+      - KAFKA_CONSUMER_GROUP=ct-tools-group
+      - TOOLS_API_URL=${TOOLS_API_URL:-http://mock-platform:8080/tools}
+      - DOMAIN=tools
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  # 4. Canvas Consumer
+  canvas-consumer:
+    image: reinvention/control-tower:latest
+    container_name: control-tower-canvas-consumer
+    ports:
+      - "8008:8005"
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - DATABASE_URL=postgresql+asyncpg://user:pass@timescaledb:5432/control_tower_db
+      - S3_ENDPOINT_URL=http://minio:9000
+      - AWS_ACCESS_KEY_ID=minioadmin
+      - AWS_SECRET_ACCESS_KEY=minioadmin
+      - KAFKA_TOPICS=^canvas\..*
+      - KAFKA_CONSUMER_GROUP=ct-canvas-group
+      - DOMAIN=canvas
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  # 5. Connectors Consumer
+  connectors-consumer:
+    image: reinvention/control-tower:latest
+    container_name: control-tower-connectors-consumer
+    ports:
+      - "8009:8005"
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - DATABASE_URL=postgresql+asyncpg://user:pass@timescaledb:5432/control_tower_db
+      - S3_ENDPOINT_URL=http://minio:9000
+      - AWS_ACCESS_KEY_ID=minioadmin
+      - AWS_SECRET_ACCESS_KEY=minioadmin
+      - KAFKA_TOPICS=^connectors\..*
+      - KAFKA_CONSUMER_GROUP=ct-connectors-group
+      - CONNECTORS_API_URL=${CONNECTORS_API_URL:-http://mock-platform:8080/connectors}
+      - DOMAIN=connectors
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  # 6. Memory Consumer
+  memory-consumer:
+    image: reinvention/control-tower:latest
+    container_name: control-tower-memory-consumer
+    ports:
+      - "8010:8005"
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - DATABASE_URL=postgresql+asyncpg://user:pass@timescaledb:5432/control_tower_db
+      - S3_ENDPOINT_URL=http://minio:9000
+      - AWS_ACCESS_KEY_ID=minioadmin
+      - AWS_SECRET_ACCESS_KEY=minioadmin
+      - KAFKA_TOPICS=^memory\..*
+      - KAFKA_CONSUMER_GROUP=ct-memory-group
+      - MEMORY_API_URL=${MEMORY_API_URL:-http://mock-platform:8080/memory}
+      - DOMAIN=memory
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  # 7. Marketplace Consumer
+  marketplace-consumer:
+    image: reinvention/control-tower:latest
+    container_name: control-tower-marketplace-consumer
+    ports:
+      - "8011:8005"
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - DATABASE_URL=postgresql+asyncpg://user:pass@timescaledb:5432/control_tower_db
+      - S3_ENDPOINT_URL=http://minio:9000
+      - AWS_ACCESS_KEY_ID=minioadmin
+      - AWS_SECRET_ACCESS_KEY=minioadmin
+      - KAFKA_TOPICS=^marketplace\..*
+      - KAFKA_CONSUMER_GROUP=ct-marketplace-group
+      - MARKETPLACE_API_URL=${MARKETPLACE_API_URL:-http://mock-platform:8080/marketplace}
+      - DOMAIN=marketplace
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+  
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Observability Stack (Jaeger for Traces, Loki for Logs)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  # Jaeger - Distributed Tracing
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    container_name: control-tower-jaeger
+    ports:
+      - "16686:16686"   # Jaeger UI
+      - "4317:4317"     # OTLP gRPC receiver
+      - "4318:4318"     # OTLP HTTP receiver
+      - "14250:14250"   # Jaeger gRPC
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+      - LOG_LEVEL=info
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:16686/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # Loki - Log Aggregation
+  loki:
+    image: grafana/loki:latest
+    container_name: control-tower-loki
+    ports:
+      - "3100:3100"   # Loki API
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - loki_data:/loki
+    restart: unless-stopped
+    # Note: Health check disabled due to minimal container without wget/curl
+
+  # Grafana - Unified Visualization (Optional - for viewing Loki logs)
+  grafana:
+    image: grafana/grafana:latest
+    container_name: control-tower-grafana
+    ports:
+      - "3000:3000"   # Grafana UI
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - loki
+      - jaeger
+    restart: unless-stopped
+
+  
+  # ═══════════════════════════════════════════════════════════════════════════
+  # OpenTelemetry Collector (Central Collector for Control Tower)
+  # ═══════════════════════════════════════════════════════════════════════════
+  control-tower-otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: control-tower-otel-collector
+    command: ['--config=/etc/otel/config.yaml']
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otel/config.yaml:ro
+    ports:
+      - '14317:4317'   # OTLP gRPC (External services can send here)
+      - '14318:4318'   # OTLP HTTP
+      - '18888:8888'   # Prometheus metrics
+    networks:
+      - default
+      - control-tower_default
+    depends_on:
+      jaeger:
+        condition: service_healthy
+      # Loki health check is problematic, start anyway
+      loki:
+        condition: service_started
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD', 'wget', '--spider', '-q', 'http://localhost:13133/']
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Pattern Detection Service
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  # 8. Pattern Detector Service
+  pattern-detector:
+    image: reinvention/control-tower:latest
+    container_name: control-tower-pattern-detector
+    command: python -m reinvention_ai_control_tower.pattern_detector_service
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://user:pass@timescaledb:5432/control_tower_db
+      - TENANT_ID=all
+      - LOG_LEVEL=INFO
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    restart: unless-stopped
+
+networks:
+  default:
+    name: control-tower-internal
+    driver: bridge
+  
+  control-tower_default:
+    name: control-tower_default
+    driver: bridge
+
+volumes:
+  timescaledb_data:
+  minio_data:
+  redis_data:
+  loki_data:
+  grafana_data:
