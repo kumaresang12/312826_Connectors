@@ -170,7 +170,9 @@ class _ParamikoTransport:
             ) from exc
 
         ssh = paramiko.SSHClient()
-        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        ssh.load_system_host_keys()
+        ssh.load_host_keys(posixpath.expanduser("~/.ssh/known_hosts"))
+        ssh.set_missing_host_key_policy(paramiko.RejectPolicy())
         try:
             pkey = None
             if connection.private_key:
