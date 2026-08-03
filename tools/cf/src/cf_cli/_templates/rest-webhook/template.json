@@ -1,0 +1,13 @@
+{
+  "name": "rest-webhook",
+  "description": "Inbound webhook connector — the runtime hosts the edge.",
+  "variables": {
+    "connector_slug":         {"help": "kebab-case connector id.", "default": "my-webhook"},
+    "connector_display_name": {"help": "Human-facing display name.", "default": "My Webhook"},
+    "connector_version":      {"help": "Semver of the initial release.", "default": "0.1.0"},
+    "package_module":         {"help": "Python module (snake_case).", "default": "cf_connector_my_webhook"},
+    "package_class":          {"help": "PascalCase plugin class.", "default": "MyWebhookConnector"},
+    "vendor":                 {"help": "Vendor string.", "default": "connector-framework"}
+  },
+  "rewrite_paths": ["src/{{package_module}}"]
+}

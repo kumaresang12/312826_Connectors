@@ -1,0 +1,18 @@
+# Build & dev artefacts
+node_modules/
+.output/
+.nitro/
+.tanstack/
+.wrangler/
+dist/
+build/
+
+# Env files — commit only the example
+.env
+.env.local
+.env.*.local
+
+# Editor / OS
+.DS_Store
+*.log
+.vite/

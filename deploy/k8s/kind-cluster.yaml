@@ -1,0 +1,60 @@
+# kind cluster for the one-command Kubernetes harness.
+#
+# Created by deploy/k8s/up.sh; deleted by deploy/k8s/down.sh --cluster.
+#
+# WHY THE PORT MAPPINGS MATTER. The web console is a Vite SPA, so its API
+# base URL and OIDC redirect URI are baked into the bundle at *build* time
+# (deploy/local/keycloak/docker-compose.keycloak.yaml). Keycloak also pins
+# every token's `iss` to http://localhost:8380/realms/cf. Both mean the
+# stack is only coherent if it answers on the *same* host ports it does
+# under compose — so each published port below is the compose host port,
+# forwarded to a NodePort that the matching Service pins.
+#
+# NodePorts are legal only in 30000-32767, so they cannot simply equal the
+# host port. The convention is 30000 + the host port's last three digits
+# (8080 -> 30080, 5432 -> 30432); where that is already taken, the same
+# digits move to the 31000 band (9090 -> 31090, because 30090 belongs to the
+# scheduler on 8090; 8233 -> 31233, because Temporal's gRPC 7233 took 30233).
+#
+# Every Service in manifests/ hard-codes its nodePort to match, and
+# deploy/k8s/tests/test_manifest_shape.py asserts both that the mapping is
+# one-to-one and in range, and that each service is reachable on exactly the
+# host port compose published.
+#
+# A single node is enough: nothing here needs real scheduling spread, and
+# one node keeps image loading (the slow part) to a single copy.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: cf-local
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # --- application / northbound planes -----------------------------
+      - { containerPort: 30080, hostPort: 8080, protocol: TCP } # control-plane-api
+      - { containerPort: 30081, hostPort: 8081, protocol: TCP } # northbound-rest
+      - { containerPort: 30082, hostPort: 8082, protocol: TCP } # northbound-events
+      - { containerPort: 30083, hostPort: 8083, protocol: TCP } # northbound-webhooks
+      - { containerPort: 30084, hostPort: 8084, protocol: TCP } # northbound-mcp
+      - { containerPort: 30085, hostPort: 8085, protocol: TCP } # approvals
+      - { containerPort: 30086, hostPort: 8086, protocol: TCP } # policy-plane
+      - { containerPort: 30087, hostPort: 8087, protocol: TCP } # dlp
+      - { containerPort: 30088, hostPort: 8088, protocol: TCP } # dlq-replay
+      - { containerPort: 30089, hostPort: 8089, protocol: TCP } # schema-registry-proxy
+      - { containerPort: 30090, hostPort: 8090, protocol: TCP } # scheduler
+      - { containerPort: 30091, hostPort: 8091, protocol: TCP } # web-console
+      - { containerPort: 30093, hostPort: 8093, protocol: TCP } # southbound-events
+      # --- identity, secrets, memory -----------------------------------
+      - { containerPort: 30380, hostPort: 8380, protocol: TCP } # keycloak (token `iss`)
+      - { containerPort: 30200, hostPort: 8200, protocol: TCP } # vault
+      - { containerPort: 30000, hostPort: 8000, protocol: TCP } # cognee
+      # --- data plane ---------------------------------------------------
+      - { containerPort: 30432, hostPort: 5432, protocol: TCP } # postgres
+      - { containerPort: 30433, hostPort: 5433, protocol: TCP } # demo-postgres
+      - { containerPort: 30092, hostPort: 9092, protocol: TCP } # kafka
+      - { containerPort: 30233, hostPort: 7233, protocol: TCP } # temporal grpc
+      - { containerPort: 31233, hostPort: 8233, protocol: TCP } # temporal web UI
+      # --- observability --------------------------------------------------
+      - { containerPort: 31090, hostPort: 9090, protocol: TCP } # prometheus
+      - { containerPort: 31093, hostPort: 9093, protocol: TCP } # alertmanager
+      - { containerPort: 31686, hostPort: 16686, protocol: TCP } # jaeger UI
+      - { containerPort: 31318, hostPort: 4318, protocol: TCP } # otlp http

@@ -1,3 +1,6 @@
+# =============================================================================
+# ReInvention.AI platform standard ignores
+# =============================================================================
 # Python
 __pycache__/
 *.py[cod]
@@ -28,3 +31,45 @@ __pycache__/
 .terraform/
 *.tfvars
 *.tfvars.json
+
+# =============================================================================
+# Connector framework additions
+# =============================================================================
+# Virtualenvs and tool caches
+.venv/
+.uv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pyright/
+.hypothesis/
+
+# Build output
+build/
+dist/
+
+# Generated protobuf outputs — regenerated from the .proto files by the build,
+# so the generated Python must never be the source of truth.
+libs/cf-proto/src/cf_proto/generated/*_pb2*.py
+libs/cf-proto/src/cf_proto/generated/*_pb2*.pyi
+
+# OS cruft
+.DS_Store
+
+# =============================================================================
+# Secrets — never commit
+# =============================================================================
+# Live credentials shared for local demos. Ignore the whole directory, not
+# named files: the previous rule listed only s3_connectors.md, so the GitHub
+# PAT and ServiceNow password sitting beside it were committed. Both spellings
+# on purpose — the directory has appeared in either case, and a pattern that
+# matches only one silently stops working on a case-sensitive filesystem,
+# which is where CI runs.
+docs/connectors/credentials/
+docs/connectors/Credentials/
+
+# Local compose secrets (service PATs, Bedrock keys, webhook HMAC).
+deploy/local/.env
+
+# Local connector credentials re-seeded into the dev Vault.
+deploy/local/fixtures/vault-secrets.local.env

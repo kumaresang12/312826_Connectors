@@ -1,0 +1,15 @@
+family: db-cdc
+description: Starter repo for database CDC connectors — logical replication and change feeds.
+templates:
+  - name: db-cdc
+    mode: STREAM
+    trait: SupportsCDC
+conformance:
+  smoke:
+    - spec_succeeds
+    - nine_methods_present
+    - wave_target_declared
+    - classification_declared
+    - blast_radius_declared
+    - gate_declared
+reference_implementation: connectors/postgres-cdc/

@@ -1,0 +1,74 @@
+# Prometheus top-level config for the local developer harness.
+#
+# Loaded by deploy/local/docker-compose.yaml's `prometheus` service via
+# --config.file=/etc/prometheus/prometheus.yml. Pairs with the recording
+# and alerting rule files sitting alongside it in this directory (which
+# are also mounted into the container at /etc/prometheus/).
+#
+# The scrape list matches the application services enumerated in the
+# compose header comment. Every FastAPI service in this workspace
+# exposes /metrics via libs/cf-telemetry's middleware; runtime-worker
+# and package-seeder are omitted (no HTTP surface).
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - recording_rules.yml
+  - alerting_rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9093
+
+scrape_configs:
+  - job_name: control-plane-api
+    static_configs:
+      - targets: ["control-plane-api:8080"]
+
+  - job_name: scheduler
+    static_configs:
+      - targets: ["scheduler:8090"]
+
+  - job_name: northbound-rest
+    static_configs:
+      - targets: ["northbound-rest:8081"]
+
+  - job_name: northbound-events
+    static_configs:
+      - targets: ["northbound-events:8082"]
+
+  - job_name: northbound-webhooks
+    static_configs:
+      - targets: ["northbound-webhooks:8083"]
+
+  - job_name: northbound-mcp
+    static_configs:
+      - targets: ["northbound-mcp:8084"]
+
+  - job_name: approvals
+    static_configs:
+      - targets: ["approvals:8085"]
+
+  - job_name: policy-plane
+    static_configs:
+      - targets: ["policy-plane:8086"]
+
+  - job_name: dlp
+    static_configs:
+      - targets: ["dlp:8087"]
+
+  - job_name: dlq-replay
+    static_configs:
+      - targets: ["dlq-replay:8088"]
+
+  - job_name: schema-registry-proxy
+    static_configs:
+      - targets: ["schema-registry-proxy:8089"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

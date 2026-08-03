@@ -1,0 +1,1406 @@
+# Local developer harness for the connector framework.
+#
+# Brings up:
+#   * Backing infra: Postgres, Kafka + Zookeeper, Vault (dev mode), Jaeger.
+#   * Every runnable service in this workspace, each built from the
+#     shared deploy/local/services.Dockerfile via a SERVICE / MODULE
+#     build-arg pair.
+#
+# Bring the whole stack up with:
+#
+#     docker compose -f deploy/local/docker-compose.yaml up -d
+#
+# The structural test at deploy/local/tests/test_compose_shape.py
+# validates this file's shape without needing docker installed.
+#
+# Port allocation (host side):
+#   8080  control-plane-api
+#   8081  northbound-rest
+#   8082  northbound-events
+#   8083  northbound-webhooks
+#   8084  northbound-mcp
+#   8085  approvals
+#   8086  policy-plane
+#   8087  dlp
+#   8088  dlq-replay
+#   8089  schema-registry-proxy
+#   8090  scheduler
+#   8091  web-console
+#   8093  southbound-events   (8092 is taken by ingestion-worker, internal)
+#   8380  keycloak (identity provider; admin console + `cf` realm)
+#   9090  prometheus
+#   9093  alertmanager
+#   (runtime-worker is a background process; it exposes no host port)
+#   (retry-orchestrator is a background process; it exposes no host port)
+#   (package-seeder is a one-shot init container; it exposes no host port)
+
+# ---------------------------------------------------------------------------
+# Shared build recipe.
+# ---------------------------------------------------------------------------
+# Every application service uses the same Dockerfile; only the
+# SERVICE + MODULE build-args differ. Compose expands anchors before
+# any per-service overrides, so this stays DRY.
+
+x-build-base: &build-base
+  context: ../..
+  dockerfile: deploy/local/services.Dockerfile
+
+x-service-defaults: &service-defaults
+  restart: unless-stopped
+  # Route OTLP traces at Jaeger by default; individual services still
+  # decide whether to honour it via their own settings.
+  environment: &otel-env
+    OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
+
+services:
+
+  # -------------------------------------------------------------------
+  # Backing infrastructure
+  # -------------------------------------------------------------------
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: cf
+      POSTGRES_PASSWORD: cf
+      POSTGRES_DB: cf
+      # Enable logical replication so the postgres-cdc reference connector
+      # can attach a slot without extra setup.
+      POSTGRES_INITDB_ARGS: "-c wal_level=logical"
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_wal_senders=4"
+      - "-c"
+      - "max_replication_slots=4"
+    ports:
+      - "5432:5432"
+    # Named volume so control-plane state survives `docker compose down`
+    # (M1). Only `down -v` wipes it. Without this the data lived in the
+    # container's writable layer and evaporated on every recreate.
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cf -d cf"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Dedicated Postgres for the postgres-cdc demo (Part C / I1). Kept
+  # SEPARATE from the control-plane's `postgres` above so demo change
+  # traffic and a wal2json slot never touch platform state. The
+  # debezium image ships the `wal2json` output plugin and boots with
+  # wal_level=logical, so no extra config is needed. `seed.sql` runs
+  # once on first init and creates the schema/table/publication/slot.
+  demo-postgres:
+    # debezium/postgres:16 + the wal2json plugin (the base image ships
+    # decoderbufs/pgoutput/test_decoding but not wal2json). wal_level is
+    # logical by default; we set the WAL knobs explicitly anyway.
+    build:
+      context: ./fixtures/postgres-cdc
+      dockerfile: Dockerfile
+    environment:
+      POSTGRES_USER: cf
+      POSTGRES_PASSWORD: cf
+      POSTGRES_DB: demo
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_wal_senders=4"
+      - "-c"
+      - "max_replication_slots=4"
+    ports:
+      # Host 5433 so it doesn't collide with the control-plane Postgres
+      # on 5432. Containers reach it as `demo-postgres:5432`.
+      - "5433:5432"
+    volumes:
+      - demo_pgdata:/var/lib/postgresql/data
+      - ./fixtures/postgres-cdc/seed.sql:/docker-entrypoint-initdb.d/10-seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cf -d demo"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Optional demo heartbeat: inserts one row into demo.orders every
+  # 10s so the run event log shows a steady stream of change events.
+  # Enabled only under the `demo` compose profile:
+  #   docker compose --profile demo up -d demo-generator
+  demo-generator:
+    image: debezium/postgres:16
+    profiles: ["demo"]
+    depends_on:
+      demo-postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: cf
+    entrypoint:
+      - "sh"
+      - "-c"
+      - |
+        echo "demo-generator: inserting into demo.orders every 10s";
+        while true; do
+          psql -h demo-postgres -U cf -d demo -c \
+            "INSERT INTO demo.orders (total) VALUES (round((random()*1000)::numeric, 2));" \
+            >/dev/null 2>&1 || echo "demo-generator: insert failed (db not ready?)";
+          sleep 10;
+        done
+    restart: unless-stopped
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.1
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+    healthcheck:
+      test: ["CMD-SHELL", "echo srvr | nc -w2 localhost 2181 | grep -q Zookeeper"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.1
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      # Allow up to 10 MiB messages so a legitimately large RunResult (e.g. a
+      # page of rich GitHub PRs ~1.3 MB) is accepted instead of crash-looping
+      # the runtime worker. Kept in lockstep with the producer/consumer
+      # ceilings (runtime_worker.kafka.MAX_MESSAGE_BYTES). Applies to
+      # auto-created topics; existing cf.* topics are altered on boot below.
+      KAFKA_MESSAGE_MAX_BYTES: 10485760
+      KAFKA_REPLICA_FETCH_MAX_BYTES: 10485760
+    ports:
+      - "9092:9092"
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server kafka:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  # File storage, not dev mode — secrets must survive a restart. Dev mode
+  # is in-memory, so every `up` wiped the KV store while the connections
+  # in Postgres kept their `vault://` refs, and runs failed with
+  # `InvalidPath` until someone re-seeded. bootstrap.sh initialises on
+  # first boot, unseals on every boot, and mints the `cf-dev-token` that
+  # the rest of the stack already passes, so no other service changed.
+  vault:
+    image: hashicorp/vault:1.16
+    entrypoint: ["/bin/sh", "/vault/bootstrap/bootstrap.sh"]
+    volumes:
+      - ./vault/config.hcl:/vault/config/config.hcl:ro
+      - ./vault/bootstrap.sh:/vault/bootstrap/bootstrap.sh:ro
+      - vault_data:/vault/file
+    ports:
+      - "8200:8200"
+    cap_add:
+      - IPC_LOCK
+    healthcheck:
+      # Exits 0 only once unsealed, so dependents wait for a Vault that
+      # can actually answer a read rather than one that is merely up.
+      test: ["CMD-SHELL", "VAULT_ADDR=http://127.0.0.1:8200 vault status >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  # Prometheus scrapes /metrics off every service and evaluates the
+  # alerting rules in deploy/prometheus/alerting_rules.yml. Alertmanager
+  # receives the resulting alerts; the control-plane's /v1/alerts proxy
+  # then surfaces them to the web console.
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    volumes:
+      - ../prometheus:/etc/prometheus:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      alertmanager:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:9090/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ../prometheus/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "9093:9093"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:9093/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.57
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"   # UI
+      - "4317:4317"     # OTLP gRPC
+      - "4318:4318"     # OTLP HTTP
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost:14269/ >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  # Durable ingestion backbone (A-P1). The single-binary dev server
+  # (SQLite-backed, bundled Web UI) is enough for the local harness — a
+  # production deployment points the worker at a real Temporal cluster.
+  # Profile-gated so a default `up` stays lean; bring it up with:
+  #   docker compose --profile temporal up -d temporal ingestion-worker
+  # The ingestion worker (ingestion-worker service below) connects at
+  # temporal:7233 and registers connector corpora discovered from the
+  # control-plane (Workstream C, slice C-1b).
+  temporal:
+    image: temporalio/temporal:1.8.0
+    profiles: ["temporal"]
+    command:
+      - "server"
+      - "start-dev"
+      - "--ip"
+      - "0.0.0.0"
+      - "--namespace"
+      - "default"
+    ports:
+      - "7233:7233"   # gRPC (worker/client)
+      - "8233:8233"   # Web UI
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  # Identity provider for the auth roadmap (docs/architecture/auth_pcid_like_flow.md).
+  # A permanent stack member (host port 8380) so it always shows up and
+  # boots with a plain `docker compose up`. Imports the `cf` realm
+  # (clients + cf_tenant mapper + test users) on first boot.
+  #
+  # Services stay in permissive `dev` mode by default; flip them to real
+  # JWT verification with the override file:
+  #   docker compose -f deploy/local/docker-compose.yaml \
+  #     -f deploy/local/keycloak/docker-compose.keycloak.yaml \
+  #     up -d --build
+  #
+  # Or run the focused end-to-end proof against just Keycloak +
+  # control-plane: deploy/local/keycloak/e2e.sh
+  #
+  # KC_HOSTNAME pins the issuer (`iss`) to http://localhost:8380 so a
+  # token minted through the host port validates the same way everywhere;
+  # KC_HOSTNAME_BACKCHANNEL_DYNAMIC lets in-cluster services still fetch
+  # JWKS via the internal `keycloak:8080` address (paired with an explicit
+  # CF_*_KEYCLOAK_JWKS_URI in the override).
+  keycloak:
+    image: quay.io/keycloak/keycloak:25.0
+    command: ["start-dev", "--import-realm", "--http-port=8080"]
+    environment:
+      # Bootstrap admin for the console at http://localhost:8380/. These
+      # are the Keycloak 25.x names; 26+ renamed them to
+      # KC_BOOTSTRAP_ADMIN_USERNAME/PASSWORD. Only take effect on a fresh
+      # DB — see the named volume below.
+      KEYCLOAK_ADMIN: "admin"
+      KEYCLOAK_ADMIN_PASSWORD: "admin"
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_HOSTNAME: "http://localhost:8380"
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    volumes:
+      - ./keycloak/realm-cf.json:/opt/keycloak/data/import/realm-cf.json:ro
+      # Persist the dev H2 database so console edits (realm/client/user
+      # changes) survive `docker compose down` and container recreates.
+      # `--import-realm` only seeds the `cf` realm on FIRST boot against an
+      # empty DB, so once this volume exists realm-cf.json is a one-time
+      # seed and your UI changes win. Wipe it with `down -v` (or
+      # `docker volume rm local_keycloak_data`) to re-seed from the file.
+      - keycloak_data:/opt/keycloak/data
+    ports:
+      - "8380:8080"
+
+  # -------------------------------------------------------------------
+  # Application services
+  # -------------------------------------------------------------------
+
+  # -------------------------------------------------------------------
+  # One-shot schema migration (M1). Runs `alembic upgrade head` against
+  # the same Postgres the control plane uses, then exits 0. It builds
+  # from the shared image (identical build-args to control-plane-api, so
+  # the layer cache makes this a no-op second build) and gets the
+  # control_plane_api package + alembic on its PYTHONPATH for free.
+  # The alembic env.py reads CF_CONTROL_DATABASE_URL, so migrations hit
+  # the same URL the app uses. Idempotent: re-running against an
+  # already-migrated database is a no-op. Doing this in a dedicated
+  # container (not at app startup) keeps the API pod stateless and
+  # mirrors how we deploy in k8s (a Job, not an in-app migration).
+  # -------------------------------------------------------------------
+
+  control-plane-migrate:
+    build:
+      <<: *build-base
+      args:
+        SERVICE: control-plane-api
+        MODULE: control_plane_api
+        PORT: "8080"
+    command:
+      - "sh"
+      - "-c"
+      - "cd /workspace/services/control-plane-api && exec /workspace/.venv/bin/alembic upgrade head"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CF_CONTROL_DATABASE_URL: "postgresql+asyncpg://cf:cf@postgres:5432/cf"
+    # One-shot: exit 0 after migrating; never restart on clean exit.
+    restart: "no"
+
+  control-plane-api:
+    <<: *service-defaults
+    build:
+      <<: *build-base
+      args:
+        SERVICE: control-plane-api
+        MODULE: control_plane_api
+        PORT: "8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # Block boot until the schema is migrated (M1). The API pod stays
+      # stateless — it never runs migrations itself.
+      control-plane-migrate:
+        condition: service_completed_successfully
+      # #1b: the run-results consumer needs the broker. It self-retries,
+      # so this is just to avoid noisy startup retries in the common case.
+      kafka:
+        condition: service_healthy
+    environment:
+      <<: *otel-env
+      CF_CONTROL_HOST: "0.0.0.0"
+      CF_CONTROL_PORT: "8080"
+      # Postgres-backed by default in the local harness (M1). Moves the
+      # writable control-plane surface (packages, connector instances,
+      # checkpoints, PATs, audit, RBAC, graduation, rings, MCP policies)
+      # onto durable storage so it survives `docker compose down` and
+      # service restarts. Set this to an empty string to fall back to
+      # the ephemeral in-memory repository.
+      CF_CONTROL_DATABASE_URL: "postgresql+asyncpg://cf:cf@postgres:5432/cf"
+      # Browser origins allowed to call the API directly. The
+      # web-console container publishes on host port 8091; a local
+      # ``vite dev`` uses 5173. Both are listed so either dev loop
+      # works out of the box.
+      CF_CONTROL_CORS_ALLOW_ORIGINS: "http://localhost:8091,http://localhost:5173"
+      # Console-gateway reverse-proxy upstreams. Each ``/v1/<prefix>``
+      # request on this service is forwarded to the matching satellite
+      # via ``routers.proxy``. Leaving one unset makes the console show
+      # a ProblemDetail 503 ("Upstream for '/v1/X' is not configured")
+      # for that page, so wire every satellite that runs in this stack.
+      CF_CONTROL_APPROVALS_URL: "http://approvals:8085"
+      CF_CONTROL_DLQ_REPLAY_URL: "http://dlq-replay:8088"
+      CF_CONTROL_SCHEMA_PROXY_URL: "http://schema-registry-proxy:8089"
+      CF_CONTROL_WEBHOOKS_URL: "http://northbound-webhooks:8083"
+      CF_CONTROL_DLP_URL: "http://dlp:8087"
+      CF_CONTROL_NORTHBOUND_REST_URL: "http://northbound-rest:8081"
+      # On-demand ingestion trigger (routers/ingestion.py → the ingestion
+      # worker's in-process HTTP API). Lets the Playground start a corpus
+      # backfill/delta (the Temporal ingestion lane). Unset -> /v1/ingestion/*
+      # returns 503 ingestion_not_configured.
+      CF_CONTROL_INGESTION_URL: "http://ingestion-worker:8092"
+      # Pipeline plane (P2): where a pipeline's *memory* sink is delivered.
+      # A completed pipeline source run is posted here as a signed
+      # EventEnvelope, so the write runs the same governed pipeline
+      # (chunk · DLP · classify · cite · ACL) as the ingestion lane, with
+      # the corpus coming from the pipeline instead of a global env var.
+      #
+      # This is the push side, distinct from CF_CONTROL_INGESTION_URL above
+      # (the pull-side trigger API). It needs the `webhook-sink` profile
+      # running — CF_WEBHOOK_SINK=1 for up.sh — and the same secret the
+      # receiver boots with, or every delivery is a 401. Unset either one
+      # and fan-out simply stays disabled (deliveries report `skipped`).
+      CF_CONTROL_MEMORY_SINK_URL: "http://ingestion-webhook-sink:8093"
+      CF_CONTROL_MEMORY_SINK_SECRET: "${CF_WEBHOOK_SINK_SECRET:-}"
+      # Pipeline plane (P3): the automatic triggers. The schedule loop asks
+      # the store for due pipelines every tick; the event consumer subscribes
+      # to cf.events.* by pattern (so a new tenant's topic is picked up
+      # without a restart) and fires pipelines whose matcher accepts the
+      # envelope. Both are no-ops when no pipeline uses that trigger, so
+      # they're on by default — set _TRIGGERS_ENABLED=false for manual
+      # `:run` only.
+      CF_CONTROL_PIPELINE_TRIGGERS_ENABLED: "true"
+      CF_CONTROL_PIPELINE_TICK_SECONDS: "5"
+      # A *scheduled* run has no caller whose Authorization could be
+      # forwarded to northbound-rest, so it presents a service credential of
+      # its own — the same long-lived platform-admin PAT the ingestion worker
+      # and MCP gateway use. northbound-rest is permissive in this stack, so
+      # unset is fine locally; in production this must be set or scheduled
+      # dispatch is rejected.
+      CF_CONTROL_PIPELINE_RUNTIME_TOKEN: "${CF_INGEST_CONTROL_TOKEN:-}"
+      # Pipeline plane (P4): the `connection.write` sink. A pipeline can now
+      # invoke another connection's write/action capability with the records
+      # its source produced — irreversible side effects, on a trigger. Hence
+      # the low default cap: an event carrying thousands of records must not
+      # be able to fire thousands of vendor calls. A sink may raise its own
+      # limit up to the hard ceiling of 500.
+      CF_CONTROL_PIPELINE_MAX_WRITES: "25"
+      CF_CONTROL_PIPELINE_WRITE_TIMEOUT_SECONDS: "60"
+      # Writes whose capability declares gate=human|jit (or whose sink sets
+      # require_approval) park until a human decides, via CF_CONTROL_APPROVALS_URL
+      # above; this loop is what resumes them. Set _REQUIRE_APPROVAL_FOR_WRITES
+      # to gate *every* write regardless of what the manifest says.
+      CF_CONTROL_PIPELINE_REQUIRE_APPROVAL_FOR_WRITES: "false"
+      CF_CONTROL_PIPELINE_APPROVAL_TICK_SECONDS: "10"
+      # Alertmanager proxy (routers/alerts.py). Unset -> /v1/alerts/*
+      # returns 503 alertmanager_not_configured and the console renders
+      # the "Alertmanager isn't configured" banner.
+      CF_CONTROL_ALERTMANAGER_URL: "http://alertmanager:9093"
+      # Vault wiring. `VAULT_URL` alone enables read-only lease
+      # introspection (routers/secret_rotation.py), which forwards the
+      # operator's own X-Vault-Token. `VAULT_TOKEN` additionally lets the
+      # create-connection wizard write credentials on the user's behalf
+      # (routers/secret_material.py) so operators never have to touch
+      # Vault paths by hand. The dev root token is fine locally; in
+      # production use an AppRole token whose policy only permits writes
+      # under secret/data/tenants/*/connectors/*.
+      CF_CONTROL_VAULT_URL: "http://vault:8200"
+      CF_CONTROL_VAULT_TOKEN: "cf-dev-token"
+      # Must match the mount the runtime + ingestion workers read from.
+      CF_CONTROL_VAULT_KV_MOUNT: "secret"
+      # #1b run-results consumer: subscribe to cf.results.{connector} and
+      # flip the console-facing run from pending -> succeeded/failed when
+      # the worker finishes. Same broker + connector set as the worker.
+      CF_CONTROL_KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+      CF_CONTROL_KAFKA_CONNECTORS: "postgres-cdc,salesforce-orders,github,aws-s3,servicenow,sharepoint,confluence,entra-id,aws-compute,slack,microsoft-teams,email-smtp,monitoring-apm,mulesoft,tidal-scheduler,mft,aws-cost,jde,pki-acme,aws-workspaces,genesys,intune,sap,backup,mdm,mssql,oracle,rpa,software-dist,sap-pi,log-pipeline,terraform,network-controller,firewall,nac-swg"
+      # Auto-seed the platform's own MCP server into the console registry
+      # at startup. The MCP registry (routers/mcp_admin.py) is in-process,
+      # so without this the northbound-mcp gateway (and its tools) would
+      # disappear from the console on every restart. base_url is the
+      # in-cluster service name so the control plane can run live
+      # tools/list discovery; the tools snapshot is a fallback only.
+      CF_CONTROL_MCP_SEED_SERVER_NAME: "northbound-mcp"
+      CF_CONTROL_MCP_SEED_SERVER_URL: "http://northbound-mcp:8084"
+      CF_CONTROL_MCP_SEED_SERVER_DISPLAY_NAME: "Northbound MCP (platform)"
+      CF_CONTROL_MCP_SEED_SERVER_DESCRIPTION: "Platform MCP gateway. Exposes whitelisted connector capabilities as tools (tools/call -> control-plane :execute -> runtime)."
+      CF_CONTROL_MCP_SEED_SERVER_TOOLS: "github__list_issues,github__list_pull_requests,github__list_commits,github__get_repo,aws-s3__list_objects,aws-s3__get_object"
+    ports:
+      - "8080:8080"
+
+  scheduler:
+    <<: *service-defaults
+    build:
+      <<: *build-base
+      args:
+        SERVICE: scheduler
+        MODULE: scheduler
+        PORT: "8090"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      <<: *otel-env
+      CF_SCHEDULER_HOST: "0.0.0.0"
+      CF_SCHEDULER_PORT: "8090"
+      CF_SCHEDULER_BUS_BACKEND: "kafka"
+      CF_SCHEDULER_KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+    ports:
+      - "8090:8090"
+
+  # One-shot schema migration for the connection registry (B.M5). Same
+  # shape as the other *-migrate containers: build the shared image, run
+  # `alembic upgrade head` against the shared Postgres, exit 0. The
+  # alembic env.py reads CF_NR_DATABASE_URL. Idempotent.
+  northbound-rest-migrate:
+    build:
+      <<: *build-base
+      args:
+        SERVICE: northbound-rest
+        MODULE: northbound_rest
+        PORT: "8081"
+    command:
+      - "sh"
+      - "-c"
+      - "cd /workspace/services/northbound-rest && exec /workspace/.venv/bin/alembic upgrade head"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CF_NR_DATABASE_URL: "postgresql+asyncpg://cf:cf@postgres:5432/cf"
+    restart: "no"
+
+  northbound-rest:
+    <<: *service-defaults
+    build:
+      <<: *build-base
+      args:
+        SERVICE: northbound-rest
+        MODULE: northbound_rest
+        PORT: "8081"
+    depends_on:
+      scheduler:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      # Block boot until the connections table exists (B.M5).
+      northbound-rest-migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *otel-env
+      CF_NR_HOST: "0.0.0.0"
+      CF_NR_PORT: "8081"
+      # Path (inside the container) to a JSON seed file of connections.
+      # Read *through* into the SQL store on boot when the DB is empty,
+      # so it still works as a dev seed. Empty ⇒ no seed.
+      CF_NR_CONNECTIONS_FILE: ""
+      # Postgres-backed by default (B.M5) so a console-created connection
+      # survives restarts and is reachable by the runtime plane without a
+      # JSON-file edit. Set to an empty string to fall back to the
+      # ephemeral in-memory resolver.
+      CF_NR_DATABASE_URL: "postgresql+asyncpg://cf:cf@postgres:5432/cf"
+      # northbound-rest co-locates an in-process scheduler
+      # (build_scheduler), which reads CF_SCHEDULER_* from THIS container.
+      # Without a Kafka backend it falls back to an in-memory bus and
+      # dispatched runs never reach the standalone runtime-worker (they
+      # sit "pending" forever). Point it at the same broker/topics the
+      # worker consumes so action dispatch flows end-to-end.
+      CF_SCHEDULER_BUS_BACKEND: "kafka"
+      CF_SCHEDULER_KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+    ports:
+      - "8081:8081"
+
+  northbound-events:
+    <<: *service-defaults
+    build:
+      <<: *build-base
+      args:
+        SERVICE: northbound-events
+        MODULE: northbound_events
+        PORT: "8082"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      <<: *otel-env
+      CF_NORTHBOUND_EVENTS_HOST: "0.0.0.0"
+      CF_NORTHBOUND_EVENTS_PORT: "8082"
+      # Without this the publish endpoint accepts envelopes onto an
+      # in-process bus that nothing outside this container can read —
+      # a 202 that means nothing. Kafka makes the fan-out real, and is
+      # what northbound-webhooks subscribes to.
+      CF_EVENTS_KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+    ports:
+      - "8082:8082"
+
+  # One-shot schema migration for the webhook plane (B.M2). Same shape
+  # as control-plane-migrate: build the shared image, run `alembic
+  # upgrade head` against the shared Postgres, exit 0. The alembic env.py
+  # reads CF_WEBHOOKS_DATABASE_URL so migrations hit the same URL the app
+  # uses. Idempotent; re-running against a migrated DB is a no-op.
+  northbound-webhooks-migrate:
+    build:
+      <<: *build-base
+      args:
+        SERVICE: northbound-webhooks
+        MODULE: northbound_webhooks
+        PORT: "8083"
+    command:
+      - "sh"
+      - "-c"
+      - "cd /workspace/services/northbound-webhooks && exec /workspace/.venv/bin/alembic upgrade head"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CF_WEBHOOKS_DATABASE_URL: "postgresql+asyncpg://cf:cf@postgres:5432/cf"
+    restart: "no"
+
+  northbound-webhooks:
+    <<: *service-defaults
+    build:
+      <<: *build-base
+      args:
+        SERVICE: northbound-webhooks
+        MODULE: northbound_webhooks
+        PORT: "8083"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      # Block boot until the subscriptions schema exists (B.M2). The app
+      # pod never runs migrations itself.
+      northbound-webhooks-migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *otel-env
+      CF_WEBHOOKS_HOST: "0.0.0.0"
+      CF_WEBHOOKS_PORT: "8083"
+      # Runs the delivery consumer in-process alongside the admin API.
+      # Unset it to get the admin API only — subscriptions manageable
+      # but never fired.
+      CF_WEBHOOKS_KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+      # Postgres-backed by default (B.M2) so subscriptions + their HMAC
+      # secrets survive `docker compose down` and restarts. Set to an
+      # empty string to fall back to the ephemeral in-memory store.
+      CF_WEBHOOKS_DATABASE_URL: "postgresql+asyncpg://cf:cf@postgres:5432/cf"
+    ports:
+      - "8083:8083"
+
+  northbound-mcp:
+    <<: *service-defaults
+    build:
+      <<: *build-base
+      args:
+        SERVICE: northbound-mcp
+        MODULE: northbound_mcp
+        PORT: "8084"
+    environment:
+      <<: *otel-env
+      CF_MCP_HOST: "0.0.0.0"
+      CF_MCP_PORT: "8084"
+      # Runtime bridge: tools/call -> control-plane :execute -> runtime.
+      CF_MCP_CONTROL_PLANE_URL: "http://control-plane-api:8080"
+      # Exposure policy: the one place that decides which capabilities are
+      # reachable by an LLM. Titles/descriptions/versions come from the
+      # published manifest, so only the decision lives here. Everything
+      # not named is invisible — MCP stays zero-exposure by default.
+      #
+      # Every connector listed must have a real connection for the tenant
+      # (``acme-user`` logs in as ``acme-eu``), or its tools would list and
+      # then fail on call. Reads only: writes and actions belong behind the
+      # policy plane's approval gates, not in an agent's tool list.
+      CF_MCP_EXPOSURE: >-
+        [
+          {"connector": "github", "tenant": "acme-eu",
+           "connections": "acme-github-eu,acme-github-bmadx",
+           "capabilities": ["list_issues", "list_pull_requests",
+                            "list_commits", "get_issue", "get_repo"]},
+          {"connector": "aws-s3", "tenant": "acme-eu",
+           "connections": "acme-s3-accenture,s3-karthik",
+           "capabilities": ["list_objects", "get_object"]},
+          {"connector": "servicenow", "tenant": "acme-eu",
+           "connections": "acme-servicenow-dev",
+           "capabilities": ["list_incidents", "list_changes", "get_record"]}
+        ]
+      # Legacy hand-seeded entries. Superseded by CF_MCP_EXPOSURE for the
+      # catalog, but still the source of the hand-written input schemas
+      # that a manifest cannot express, so github/s3 tools stay fully typed.
+      CF_MCP_SEED_GITHUB: "1"
+      CF_MCP_GITHUB_TENANT: "acme-eu"
+      CF_MCP_GITHUB_CONNECTION: "acme-github-eu"
+      CF_MCP_GITHUB_CONNECTIONS: "acme-github-eu,acme-github-bmadx"
+      CF_MCP_GITHUB_CONNECTOR_VERSION: "0.2.0"
+      CF_MCP_SEED_S3: "1"
+      CF_MCP_S3_TENANT: "acme-eu"
+      CF_MCP_S3_CONNECTION: "acme-s3-accenture"
+      CF_MCP_S3_CONNECTOR_VERSION: "0.1.0"
+    depends_on:
+      - control-plane-api
+    ports:
+      - "8084:8084"
+
+  # One-shot schema migration for the approval store (B.M4). Same shape
+  # as the other *-migrate containers: build the shared image, run
+  # `alembic upgrade head` against the shared Postgres, exit 0. The
+  # alembic env.py reads CF_APPROVALS_DATABASE_URL. Idempotent.
+  approvals-migrate:
+    build:
+      <<: *build-base
+      args:
+        SERVICE: approvals
+        MODULE: approvals
+        PORT: "8085"
+    command:
+      - "sh"
+      - "-c"
+      - "cd /workspace/services/approvals && exec /workspace/.venv/bin/alembic upgrade head"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CF_APPROVALS_DATABASE_URL: "postgresql+asyncpg://cf:cf@postgres:5432/cf"
+    restart: "no"
+
+  approvals:
+    <<: *service-defaults
+    build:
+      <<: *build-base
+      args:
+        SERVICE: approvals
+        MODULE: approvals
+        PORT: "8085"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # Block boot until the approval tables exist (B.M4).
+      approvals-migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *otel-env
+      CF_APPROVALS_HOST: "0.0.0.0"
+      CF_APPROVALS_PORT: "8085"
+      # Postgres-backed by default (B.M4) so the approver quorum and the
+      # who-approved-what audit trail survive restarts. Set to an empty
+      # string to fall back to the in-memory store.
+      CF_APPROVALS_DATABASE_URL: "postgresql+asyncpg://cf:cf@postgres:5432/cf"
+      # P4: who may record a decision. `dev` leaves POST /decision
+      # unauthenticated and credits whatever `approver_subject` the body
+      # claims — which is what the console's local flow and the e2e tests
+      # rely on, so it stays the local default. It is NOT safe for a shared
+      # deployment: set `keycloak` (plus the issuer/audience below) so the
+      # approver is taken from a verified token and the "who approved this?"
+      # audit trail cannot be authored by the caller. The mode is reported by
+      # GET /v1/approvals/health so it is never permissive unnoticed.
+      CF_APPROVALS_AUTH_MODE: "${CF_APPROVALS_AUTH_MODE:-dev}"
+      CF_APPROVALS_KEYCLOAK_ISSUER: "${CF_APPROVALS_KEYCLOAK_ISSUER:-}"
+      CF_APPROVALS_KEYCLOAK_AUDIENCE: "${CF_APPROVALS_KEYCLOAK_AUDIENCE:-}"
+    ports:
+      - "8085:8085"
+
+  policy-plane:
+    <<: *service-defaults
+    build:
+      <<: *build-base
+      args:
+        SERVICE: policy-plane
+        MODULE: policy_plane
+        PORT: "8086"
+    environment:
+      <<: *otel-env
+      CF_POLICY_HOST: "0.0.0.0"
+      CF_POLICY_PORT: "8086"
+    ports:
+      - "8086:8086"
+
+  dlp:
+    <<: *service-defaults
+    build:
+      <<: *build-base
+      args:
+        SERVICE: dlp
+        MODULE: dlp
+        PORT: "8087"
+    environment:
+      <<: *otel-env
+      CF_DLP_HOST: "0.0.0.0"
+      CF_DLP_PORT: "8087"
+    ports:
+      - "8087:8087"
+
+  # One-shot schema migration for the DLQ store (B.M3). Same shape as
+  # the other *-migrate containers: build the shared image, run
+  # `alembic upgrade head` against the shared Postgres, exit 0. The
+  # alembic env.py reads CF_DLQ_DATABASE_URL. Idempotent.
+  dlq-replay-migrate:
+    build:
+      <<: *build-base
+      args:
+        SERVICE: dlq-replay
+        MODULE: dlq_replay
+        PORT: "8088"
+    command:
+      - "sh"
+      - "-c"
+      - "cd /workspace/services/dlq-replay && exec /workspace/.venv/bin/alembic upgrade head"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CF_DLQ_DATABASE_URL: "postgresql+asyncpg://cf:cf@postgres:5432/cf"
+    restart: "no"
+
+  dlq-replay:
+    <<: *service-defaults
+    build:
+      <<: *build-base
+      args:
+        SERVICE: dlq-replay
+        MODULE: dlq_replay
+        PORT: "8088"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      # Block boot until the dlq_items schema exists (B.M3).
+      dlq-replay-migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *otel-env
+      CF_DLQ_HOST: "0.0.0.0"
+      CF_DLQ_PORT: "8088"
+      # Postgres-backed by default (B.M3) so dead-lettered records and
+      # their replay/discard state survive restarts and are retained for
+      # audit (no LRU eviction). Set to an empty string to fall back to
+      # the in-memory store.
+      CF_DLQ_DATABASE_URL: "postgresql+asyncpg://cf:cf@postgres:5432/cf"
+    ports:
+      - "8088:8088"
+
+  # One-shot schema migration for the inbound seen-store (L2). Same
+  # shape as the other *-migrate containers: build the shared image, run
+  # `alembic upgrade head` against the shared Postgres, exit 0. The
+  # alembic env.py reads CF_SOUTHBOUND_DATABASE_URL. Idempotent.
+  southbound-events-migrate:
+    build:
+      <<: *build-base
+      args:
+        SERVICE: southbound-events
+        MODULE: southbound_events
+        PORT: "8093"
+    command:
+      - "sh"
+      - "-c"
+      - "cd /workspace/services/southbound-events && exec /workspace/.venv/bin/alembic upgrade head"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CF_SOUTHBOUND_DATABASE_URL: "postgresql+asyncpg://cf:cf@postgres:5432/cf"
+    restart: "no"
+
+  # Inbound event intake (landscape row L2). In production this drains an
+  # SQS queue in the CLIENT's AWS account, fed by their EventBridge bus —
+  # see deploy/client-aws/servicenow-event-intake.
+  #
+  # Locally there is no SQS, so CF_SOUTHBOUND_QUEUE_URL is deliberately
+  # left unset: the service falls back to an in-memory source and the
+  # lane is exercised through `POST /v1/inbound/replay`, which takes the
+  # identical dedup and publish path a queued event would. That keeps the
+  # local stack free of an AWS dependency without faking the interesting
+  # half.
+  southbound-events:
+    <<: *service-defaults
+    build:
+      <<: *build-base
+      args:
+        SERVICE: southbound-events
+        MODULE: southbound_events
+        PORT: "8093"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # Block boot until the inbound_seen_events schema exists.
+      southbound-events-migrate:
+        condition: service_completed_successfully
+      northbound-events:
+        condition: service_started
+    environment:
+      <<: *otel-env
+      CF_SOUTHBOUND_EVENTS_HOST: "0.0.0.0"
+      CF_SOUTHBOUND_EVENTS_PORT: "8093"
+      # Attribution is not inferable from an inbound payload, so the
+      # service refuses to boot without it (the --check healthcheck fails
+      # too). One queue per connection, so these name a specific existing
+      # connection — it must be on a servicenow version that declares
+      # ingest_events (>= 0.3.0), or the events have nowhere to land.
+      CF_SOUTHBOUND_TENANT: "acme-eu"
+      CF_SOUTHBOUND_CONNECTION_ID: "acme-servicenow-dev"
+      # Postgres-backed dedup so a redelivery after a restart is still
+      # recognised. Set to an empty string to fall back to the in-process
+      # LRU, which forgets everything on restart.
+      CF_SOUTHBOUND_DATABASE_URL: "postgresql+asyncpg://cf:cf@postgres:5432/cf"
+      # Inbound events land on the same tenant topic as outbound ones.
+      CF_SOUTHBOUND_PUBLISH_BASE_URL: "http://northbound-events:8082"
+    ports:
+      - "8093:8093"
+
+  schema-registry-proxy:
+    <<: *service-defaults
+    build:
+      <<: *build-base
+      args:
+        SERVICE: schema-registry-proxy
+        MODULE: schema_registry_proxy
+        PORT: "8089"
+    environment:
+      <<: *otel-env
+      CF_SCHEMA_HOST: "0.0.0.0"
+      CF_SCHEMA_PORT: "8089"
+    ports:
+      - "8089:8089"
+
+  # -------------------------------------------------------------------
+  # One-shot init container: publish the seed connector so the console's
+  # 'New connection' wizard has a package to pick. Runs once on `up`,
+  # exits 0 on success. Idempotent — re-running against an already-
+  # seeded control plane is a no-op. Phase 5.6.1.
+  # -------------------------------------------------------------------
+
+  package-seeder:
+    build:
+      <<: *build-base
+      args:
+        SERVICE: package-seeder
+        MODULE: package_seeder
+        # No HTTP surface; PORT is unused but required by the shared
+        # Dockerfile's build-arg contract.
+        PORT: "0"
+    # Override the shared image CMD: the seeder is a one-shot, not a
+    # uvicorn app. `--port` is meaningless; drop it.
+    command: ["sh", "-c", "exec /workspace/.venv/bin/python -m package_seeder"]
+    depends_on:
+      control-plane-api:
+        condition: service_healthy
+    environment:
+      <<: *otel-env
+      CF_SEEDER_CONTROL_PLANE_URL: "http://control-plane-api:8080"
+      CF_SEEDER_PRINCIPAL: "spiffe://local/package-seeder"
+      # Keycloak-mode control plane rejects header-trust; the seeder presents
+      # this platform-admin PAT (same one the ingestion worker uses). Empty in
+      # dev / header-trust mode ⇒ no Authorization header.
+      CF_SEEDER_CONTROL_TOKEN: "${CF_INGEST_CONTROL_TOKEN:-}"
+      # Part C / I1: also publish the postgres-cdc package so its card
+      # shows up in the console catalogue for the demo. Set to "0" to
+      # restore the salesforce-only seed.
+      CF_SEED_POSTGRES_CDC: "1"
+      # Top-priority API-tool lane: publish the github package too so its
+      # card shows up in the console catalogue. Set to "0" to skip.
+      CF_SEED_GITHUB: "1"
+      # Top-priority cloud-SDK batch lane: publish the s3 package too so
+      # its card shows up in the console catalogue. Set to "0" to skip.
+      CF_SEED_S3: "1"
+      # Top-priority API-tool lane: publish the servicenow package so its
+      # card shows up in the console catalogue. Set to "0" to skip.
+      CF_SEED_SERVICENOW: "1"
+      # Top-priority document batch lane: publish the sharepoint package so
+      # its card shows up in the console catalogue. Set to "0" to skip.
+      CF_SEED_SHAREPOINT: "1"
+      # Foundation knowledge-corpus lane: publish the confluence package.
+      CF_SEED_CONFLUENCE: "1"
+      # Foundation identity-context lane: publish the entra-id directory-read
+      # package.
+      CF_SEED_ENTRA_ID: "1"
+      # Foundation cloud/infra lane: publish the aws-compute (EC2 +
+      # EventBridge) package.
+      CF_SEED_AWS_COMPUTE: "1"
+      # Wave 1 collaboration lane: publish the slack package.
+      CF_SEED_SLACK: "1"
+      # Wave 1 collaboration lane: publish the microsoft-teams package.
+      CF_SEED_MICROSOFT_TEAMS: "1"
+      # Wave 1 notification lane: publish the email-smtp package.
+      CF_SEED_EMAIL_SMTP: "1"
+      # Wave 1 observability lane: publish the monitoring-apm package.
+      CF_SEED_MONITORING_APM: "1"
+      # Wave 1 iPaaS lane: publish the mulesoft package.
+      CF_SEED_MULESOFT: "1"
+      # Wave 1 batch-ops lane: publish the tidal-scheduler package.
+      CF_SEED_TIDAL_SCHEDULER: "1"
+      # Wave 1 file-handling lane: publish the mft package.
+      CF_SEED_MFT: "1"
+      # Wave 2 FinOps lane: publish the aws-cost (Cost Explorer / CUR) package.
+      CF_SEED_AWS_COST: "1"
+      # Wave 2 ERP lane: publish the jde (JD Edwards AIS) package.
+      CF_SEED_JDE: "1"
+      # Wave 2 PKI/identity lane: publish the pki-acme package.
+      CF_SEED_PKI_ACME: "1"
+      # Wave 2 VDI/EUC lane: publish the aws-workspaces package.
+      CF_SEED_AWS_WORKSPACES: "1"
+      # Wave 2 CCaaS lane: publish the genesys (Genesys Cloud CX) package.
+      CF_SEED_GENESYS: "1"
+      # Wave 2 endpoint/EUC lane: publish the intune package.
+      CF_SEED_INTUNE: "1"
+      # Wave 2 ERP lane: publish the sap (OData) package.
+      CF_SEED_SAP: "1"
+      # Wave 2 data-protection lane: publish the backup package.
+      CF_SEED_BACKUP: "1"
+      # Wave 2 endpoint/MDM lane: publish the mdm package.
+      CF_SEED_MDM: "1"
+      # Wave 2 database lane: publish the mssql (read-only) package.
+      CF_SEED_MSSQL: "1"
+      # Wave 2 database lane: publish the oracle (read-only) package.
+      CF_SEED_ORACLE: "1"
+      # Wave 2 automation legacy-bridge lane: publish the rpa package.
+      CF_SEED_RPA: "1"
+      # Wave 2 endpoint/EUC lane: publish the software-dist package.
+      CF_SEED_SOFTWARE_DIST: "1"
+      # Wave 2 ERP integration lane: publish the sap-pi package.
+      CF_SEED_SAP_PI: "1"
+      # Wave 2 observability lane: publish the log-pipeline package.
+      CF_SEED_LOG_PIPELINE: "1"
+      # Wave 3 cloud/infra lane: publish the terraform package.
+      CF_SEED_TERRAFORM: "1"
+      # Wave 3 network lane: publish the network-controller package.
+      CF_SEED_NETWORK_CONTROLLER: "1"
+      # Wave 3 network lane: publish the firewall package.
+      CF_SEED_FIREWALL: "1"
+      # Wave 3 network lane: publish the nac-swg (read-only) package.
+      CF_SEED_NAC_SWG: "1"
+    # One-shot: do NOT keep restarting after a clean exit.
+    restart: "no"
+
+  # -------------------------------------------------------------------
+  # Web console (TanStack Start on Nitro node-server).
+  # -------------------------------------------------------------------
+  # Has its own Dockerfile because the build shape is Node, not
+  # Python. `VITE_API_BASE_URL` is baked into the client bundle at
+  # build time — override it if you're hitting a non-default API.
+
+  web-console:
+    <<: *service-defaults
+    build:
+      context: ../../web-console
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: "http://localhost:8080"
+    depends_on:
+      control-plane-api:
+        condition: service_started
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8091"
+      NODE_ENV: "production"
+    ports:
+      - "8091:8091"
+
+  runtime-worker:
+    <<: *service-defaults
+    build:
+      <<: *build-base
+      args:
+        SERVICE: runtime-worker
+        MODULE: runtime_worker
+        # Runtime-worker has no HTTP surface today; PORT is unused but
+        # required by the shared Dockerfile's build-arg contract.
+        PORT: "0"
+    # Override the shared image CMD: runtime-worker is a loop, not a
+    # uvicorn app. `--port` is unsupported; drop it.
+    command: ["sh", "-c", "exec /workspace/.venv/bin/python -m runtime_worker"]
+    environment:
+      <<: *otel-env
+      CF_WORKER_NODE_ID: "worker-local"
+      CF_WORKER_BUS_BACKEND: "kafka"
+      CF_WORKER_KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+      CF_WORKER_KAFKA_GROUP_ID: "cf-runtime-worker"
+      # Space-/comma-separated connector names this worker subscribes
+      # to. Empty ⇒ the composition raises at boot; set to at least
+      # one plugin's entry-point name once a connector wheel ships in
+      # the image. In `--check` (healthcheck) mode this is skipped.
+      # The two connectors bundled in this repo register these entry
+      # points (see connectors/*/pyproject.toml).
+      CF_WORKER_KAFKA_CONNECTORS: "postgres-cdc,salesforce-orders,github,aws-s3,servicenow,sharepoint,confluence,entra-id,aws-compute,slack,microsoft-teams,email-smtp,monitoring-apm,mulesoft,tidal-scheduler,mft,aws-cost,jde,pki-acme,aws-workspaces,genesys,intune,sap,backup,mdm,mssql,oracle,rpa,software-dist,sap-pi,log-pipeline,terraform,network-controller,firewall,nac-swg"
+      # Secret resolver. The worker reads CF_WORKER_-prefixed settings
+      # (WorkerSettings), so these are the names that actually wire the
+      # Vault-backed SecretResolver; empty ⇒ the unseeded in-memory
+      # resolver, which cannot resolve any vault:// ref. The postgres-cdc
+      # demo (I1) stores its DB password in the dev Vault, so the worker
+      # must point at Vault to resolve it.
+      CF_WORKER_VAULT_BROKER_URL: "http://vault:8200"
+      CF_WORKER_VAULT_BROKER_TOKEN: "cf-dev-token"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      vault:
+        condition: service_healthy
+      # The reference CDC connector streams from the demo Postgres, so
+      # block worker boot until its wal2json slot exists (I1).
+      demo-postgres:
+        condition: service_healthy
+
+  # One-shot schema migration for the retry-orchestrator side-store (A-P2).
+  # Same shape as the other *-migrate containers: build the shared image,
+  # run `alembic upgrade head` against the shared Postgres, exit 0. The
+  # alembic env.py reads CF_RETRY_DATABASE_URL. Idempotent.
+  retry-orchestrator-migrate:
+    build:
+      <<: *build-base
+      args:
+        SERVICE: retry-orchestrator
+        MODULE: retry_orchestrator
+        PORT: "0"
+    command:
+      - "sh"
+      - "-c"
+      - "cd /workspace/services/retry-orchestrator && exec /workspace/.venv/bin/alembic upgrade head"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CF_RETRY_DATABASE_URL: "postgresql+asyncpg://cf:cf@postgres:5432/cf"
+    restart: "no"
+
+  # Self-healing retry loop (A-P2, production_implementation.md §A-P2).
+  # Consumes cf.runs.* (to remember every dispatch) and cf.results.* (to
+  # react to outcomes) on its OWN consumer groups, so it never steals from
+  # the worker or the control-plane consumer. A `retryable_error` result is
+  # re-enqueued onto cf.runs.* after capped exponential backoff (same run_id,
+  # attempt+1); once attempts are exhausted the run is dead-lettered onto
+  # cf.dlq.* in the exact envelope dlq-replay already understands. Background
+  # loop (no host port), same shape as runtime-worker. The dispatched-run
+  # side-store is Postgres-backed so a scheduled retry survives a restart —
+  # an in-memory asyncio.sleep would forget it.
+  retry-orchestrator:
+    <<: *service-defaults
+    build:
+      <<: *build-base
+      args:
+        SERVICE: retry-orchestrator
+        MODULE: retry_orchestrator
+        # Background loop; no HTTP surface. PORT unused but required by the
+        # shared Dockerfile's build-arg contract.
+        PORT: "0"
+    # Override the shared image CMD: retry-orchestrator is a loop, not a
+    # uvicorn app. `--port` is unsupported; drop it.
+    command: ["sh", "-c", "exec /workspace/.venv/bin/python -m retry_orchestrator"]
+    environment:
+      <<: *otel-env
+      CF_RETRY_KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+      # Connectors this instance covers — the same set the runtime-worker
+      # hosts, so every dispatched run is tracked for retry.
+      CF_RETRY_CONNECTORS: "postgres-cdc,salesforce-orders,github,aws-s3,servicenow,sharepoint,confluence,entra-id,aws-compute,slack,microsoft-teams,email-smtp,monitoring-apm,mulesoft,tidal-scheduler,mft,aws-cost,jde,pki-acme,aws-workspaces,genesys,intune,sap,backup,mdm,mssql,oracle,rpa,software-dist,sap-pi,log-pipeline,terraform,network-controller,firewall,nac-swg"
+      # Postgres-backed side-store so a scheduled retry survives a restart.
+      # Set to an empty string to fall back to the in-memory store.
+      CF_RETRY_DATABASE_URL: "postgresql+asyncpg://cf:cf@postgres:5432/cf"
+      # Retry policy: 5 total attempts, 1s→60s capped exponential backoff,
+      # 2s due-retry drain cadence.
+      CF_RETRY_MAX_ATTEMPTS: "${CF_RETRY_MAX_ATTEMPTS:-5}"
+      CF_RETRY_BASE_DELAY_SECONDS: "${CF_RETRY_BASE_DELAY_SECONDS:-1}"
+      CF_RETRY_MAX_DELAY_SECONDS: "${CF_RETRY_MAX_DELAY_SECONDS:-60}"
+      CF_RETRY_POLL_INTERVAL_SECONDS: "${CF_RETRY_POLL_INTERVAL_SECONDS:-2}"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      # Block boot until the retry_runs schema exists (A-P2).
+      retry-orchestrator-migrate:
+        condition: service_completed_successfully
+
+  # Durable ingestion worker (A-P1 + Workstream C). Runs `python -m ingestion`
+  # (the Temporal adapter) on the `cf-ingestion` task queue: at boot it
+  # discovers installed connector plugins, reads active connections from the
+  # control-plane, and registers one Enterprise Memory corpus per connection
+  # (bootstrap.py, slice C-1b), then drives each corpus durably via Temporal —
+  # a backfill survives worker death and resumes from the last heartbeated page
+  # cursor. Profile-gated with `temporal` (it requires the Temporal server):
+  #   docker compose --profile temporal up -d temporal ingestion-worker
+  # Inspect runs in Temporal's Web UI on http://localhost:8233.
+  #
+  # Secret resolution is Vault-backed (Workstream C): CF_INGEST_VAULT_ADDR /
+  # _TOKEN point the worker at the dev Vault so a corpus whose connection uses
+  # vault:// refs (e.g. aws-s3's access_key_id) resolves live credentials and a
+  # real backfill fetches real data. Unset the addr to fall back to the
+  # in-memory resolver (credential-free boot: discovery + registration only).
+  ingestion-worker:
+    <<: *service-defaults
+    profiles: ["temporal"]
+    build:
+      <<: *build-base
+      args:
+        SERVICE: ingestion
+        MODULE: ingestion
+        # No HTTP surface; PORT is unused but required by the shared
+        # Dockerfile's build-arg contract.
+        PORT: "0"
+    # Override the shared image CMD: the ingestion worker is a Temporal worker
+    # loop, not a uvicorn app. `--port` is meaningless; drop it.
+    command: ["sh", "-c", "exec /workspace/.venv/bin/python -m ingestion"]
+    environment:
+      <<: *otel-env
+      # Temporal endpoint (the dev server above) + namespace.
+      TEMPORAL_TARGET: "temporal:7233"
+      TEMPORAL_NAMESPACE: "default"
+      # In-process on-demand trigger API (ingestion.http_api). Reached only
+      # over the compose network by the control-plane proxy — no host port is
+      # published (the ingestion-worker must not expose a host port). The
+      # control plane targets this via CF_CONTROL_INGESTION_URL below.
+      CF_INGEST_HTTP_ENABLED: "${CF_INGEST_HTTP_ENABLED:-true}"
+      CF_INGEST_HTTP_PORT: "8092"
+      # Control-plane the bootstrap reads active connections from to populate
+      # the ingestion registry.
+      CF_CONTROL_PLANE_URL: "http://control-plane-api:8080"
+      # Service bearer for a Keycloak-mode control plane. The worker is a machine
+      # caller, so it presents a long-lived platform-admin PAT (cfp_…) on every
+      # control-plane call (connection discovery + run reporting). Empty in dev /
+      # header-trust mode → calls go out unauthenticated, exactly as before.
+      CF_INGEST_CONTROL_TOKEN: "${CF_INGEST_CONTROL_TOKEN:-}"
+      # Vault (dev) so vault:// connection refs resolve to live credentials —
+      # the same dev root token the runtime-worker uses. Clear the addr to
+      # force the in-memory fallback (no vault:// ref will resolve).
+      CF_INGEST_VAULT_ADDR: "${CF_INGEST_VAULT_ADDR-http://vault:8200}"
+      CF_INGEST_VAULT_TOKEN: "${CF_INGEST_VAULT_TOKEN-cf-dev-token}"
+      # Auto-ingest schedules (Workstream C): on boot the worker ensures a
+      # Temporal Schedule per (tenant, connector, corpus) so ingestion refreshes
+      # itself — first fire is a full backfill, then periodic deltas resuming
+      # from the last cursor. Disable with CF_INGEST_SCHEDULE_ENABLED=false;
+      # tune the cadence with CF_INGEST_SCHEDULE_INTERVAL_S (default 900s).
+      CF_INGEST_SCHEDULE_ENABLED: "${CF_INGEST_SCHEDULE_ENABLED:-true}"
+      CF_INGEST_SCHEDULE_INTERVAL_S: "${CF_INGEST_SCHEDULE_INTERVAL_S:-900}"
+      # Periodic reconcile (Workstream C, gap #1): a background loop re-reads the
+      # control-plane, refreshes the live registry in place, and reconciles
+      # schedules — so a connection created AFTER boot becomes ingestible (and
+      # gets its schedule + immediate backfill) without a worker restart, and a
+      # changed CF_INGEST_SCHEDULE_INTERVAL_S is re-paced onto existing
+      # schedules. Disable with CF_INGEST_RECONCILE_ENABLED=false; tune the
+      # cadence with CF_INGEST_RECONCILE_INTERVAL_S (default 60s).
+      CF_INGEST_RECONCILE_ENABLED: "${CF_INGEST_RECONCILE_ENABLED:-true}"
+      CF_INGEST_RECONCILE_INTERVAL_S: "${CF_INGEST_RECONCILE_INTERVAL_S:-60}"
+      # Throughput (A-P4): within each page, records are prepared with up to
+      # CF_INGEST_MAX_CONCURRENCY in flight and their surviving chunks flushed
+      # to Enterprise Memory in CF_INGEST_UPSERT_BATCH_SIZE groups (also bounded
+      # by the concurrency ceiling). Raising these only changes throughput — the
+      # outcome (counters, cursor, refusal order, stored chunks) is invariant.
+      CF_INGEST_MAX_CONCURRENCY: "${CF_INGEST_MAX_CONCURRENCY:-8}"
+      CF_INGEST_UPSERT_BATCH_SIZE: "${CF_INGEST_UPSERT_BATCH_SIZE:-32}"
+      # Which Enterprise Memory store the lane's chunks land in. `inmemory`
+      # (the default) keeps a bare `docker compose up` self-contained — the
+      # lane runs end-to-end but the chunks are not queryable outside the
+      # worker. An external sink is selected by layering the matching
+      # override from deploy/local/memory/, which up.sh does for you:
+      #   CF_MEMORY_BACKEND=cognee ./deploy/local/up.sh
+      # See docs/connectors/sink_webhook.md and ingestion.memory_backend.
+      CF_INGEST_MEMORY_BACKEND: "${CF_INGEST_MEMORY_BACKEND:-inmemory}"
+      # Per-object body cap the adapter asks a metadata-first connector to
+      # hydrate. Must fit a WHOLE PDF/DOCX — a truncated binary is corrupt and
+      # fails text extraction — so it sits far above the connector's 1 MiB
+      # single-object default. Default 64 MiB (fits a ~30 MiB user-guide PDF).
+      CF_INGEST_BODY_MAX_BYTES: "${CF_INGEST_BODY_MAX_BYTES:-67108864}"
+      # Dev/demo durability affordance (off by default). Flip on at `up` time
+      # to also register a synthetic, credential-free `demo/docs` corpus so a
+      # backfill can be triggered and watched surviving a worker crash:
+      #   CF_INGEST_DEMO=1 CF_INGEST_DEMO_DELAY_S=2 \
+      #     docker compose -f deploy/local/docker-compose.yaml --profile temporal \
+      #     up -d ingestion-worker
+      CF_INGEST_DEMO: "${CF_INGEST_DEMO:-0}"
+      CF_INGEST_DEMO_DOCS: "${CF_INGEST_DEMO_DOCS:-200}"
+      CF_INGEST_DEMO_PAGE_SIZE: "${CF_INGEST_DEMO_PAGE_SIZE:-10}"
+      CF_INGEST_DEMO_DELAY_S: "${CF_INGEST_DEMO_DELAY_S:-1.5}"
+    depends_on:
+      temporal:
+        condition: service_healthy
+      # Registry is populated from the control-plane's connection instances;
+      # wait for it so the first boot registers corpora rather than starting
+      # empty (a CP outage still degrades gracefully at runtime).
+      control-plane-api:
+        condition: service_healthy
+      # Vault holds the connection credentials the resolver reads at execute
+      # time; wait for it so a real backfill's first resolve doesn't race boot.
+      vault:
+        condition: service_healthy
+
+  # Webhook → Enterprise Memory receiver (docs/connectors/sink_webhook.md option 1).
+  #
+  # Makes a webhook subscription able to feed an external memory service. The
+  # webhook plane posts a fixed, HMAC-signed EventEnvelope and supports no
+  # destination auth or body templating, which no memory service accepts as-is;
+  # this translates a delivery into the same governed upserts the Temporal lane
+  # performs (ingestion.webhook_sink).
+  #
+  # Opt-in, for two reasons: it is only useful once a subscription points at
+  # it, and it refuses to boot without CF_INGEST_SINK_SECRET (an endpoint that
+  # ingests unsigned bodies would be an injection path into tenant memory).
+  # Start it with the profile, or set CF_WEBHOOK_SINK=1 for up.sh:
+  #   docker compose ... --profile webhook-sink up -d ingestion-webhook-sink
+  #
+  # Needs no Temporal: it calls the ingestion pipeline in-process, because a
+  # delivery has no durable run of its own to orchestrate.
+  ingestion-webhook-sink:
+    <<: *service-defaults
+    profiles: ["webhook-sink"]
+    build:
+      <<: *build-base
+      args:
+        SERVICE: ingestion
+        MODULE: ingestion
+        PORT: "8093"
+    command:
+      ["sh", "-c", "exec /workspace/.venv/bin/python -m ingestion.webhook_sink"]
+    environment:
+      <<: *otel-env
+      CF_INGEST_SINK_HOST: "0.0.0.0"
+      CF_INGEST_SINK_PORT: "8093"
+      # Must equal the `secret` of the subscription pointing here, otherwise
+      # every delivery is a 401 and lands in the webhook DLQ.
+      CF_INGEST_SINK_SECRET: "${CF_WEBHOOK_SINK_SECRET:-}"
+      # Documents from this path get their own corpus (`objects-webhook` for
+      # S3) so they stay distinguishable from the lane's and the two writers
+      # cannot race on the same doc_id. Set empty to converge them.
+      CF_INGEST_SINK_CORPUS_SUFFIX: "${CF_WEBHOOK_SINK_CORPUS_SUFFIX--webhook}"
+      # Same sink selection as the lane — the memory override layers Cognee
+      # onto this service too, so switching backends stays one env var.
+      CF_INGEST_MEMORY_BACKEND: "${CF_INGEST_MEMORY_BACKEND:-inmemory}"
+      # An event names its objects; it does not carry them, because the event
+      # plane is bounded (the :execute buffer refuses a result over 4 MiB). So
+      # the receiver reads each body from the source itself, in-process, through
+      # the connector's own fetch_capability — which is why it needs the same
+      # control-plane and Vault wiring the lane has: the connection's bucket and
+      # region come from the control plane, its credentials from Vault. This is
+      # what makes object size irrelevant to whether a document can be ingested.
+      # Set CF_INGEST_SINK_HYDRATE=0 to ingest only what a delivery carried.
+      CF_INGEST_SINK_HYDRATE: "${CF_INGEST_SINK_HYDRATE:-1}"
+      CF_CONTROL_PLANE_URL: "http://control-plane-api:8080"
+      CF_INGEST_CONTROL_TOKEN: "${CF_INGEST_CONTROL_TOKEN:-}"
+      CF_INGEST_VAULT_ADDR: "${CF_INGEST_VAULT_ADDR-http://vault:8200}"
+      CF_INGEST_VAULT_TOKEN: "${CF_INGEST_VAULT_TOKEN-cf-dev-token}"
+      # Per-document ceiling for that fetch. One document is held in memory to
+      # extract text from it (PDF/DOCX extraction needs the whole file), so this
+      # bounds memory rather than throughput. An object above it is reported
+      # unavailable rather than truncated — a clipped PDF is corrupt.
+      CF_INGEST_BODY_MAX_BYTES: "${CF_INGEST_BODY_MAX_BYTES:-67108864}"
+      # Body bytes a page accumulates before it is upserted. Bounds how much of
+      # a delivery is in memory at once *and* how often graph building runs,
+      # since one upsert is one cognify. Small documents ride together in one
+      # upsert; a genuinely large one gets a page to itself.
+      CF_INGEST_SINK_PAGE_BYTES: "${CF_INGEST_SINK_PAGE_BYTES:-8388608}"
+      # Graph building and the Cognee client timeout for this service are set by
+      # the memory override (memory/docker-compose.cognee.yaml), which is where
+      # the Cognee-specific knobs live and which wins on merge.
+    # No host port: the sender reaches it over the compose network as
+    # http://ingestion-webhook-sink:8093, matching the ingestion-worker
+    # invariant. Nothing outside the stack should be able to POST here.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          /workspace/.venv/bin/python -c 'import urllib.request;
+          urllib.request.urlopen("http://localhost:8093/healthz", timeout=3)'
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+# ---------------------------------------------------------------------------
+# Named volumes
+# ---------------------------------------------------------------------------
+# `pgdata` persists the control plane's Postgres data across
+# `docker compose down` (M1). Remove it explicitly with `down -v` for a
+# clean-slate boot.
+volumes:
+  pgdata:
+  # Demo Postgres data dir (Part C / I1). `down -v` wipes it, which also
+  # drops the demo_slot/publication so the next boot re-runs seed.sql.
+  demo_pgdata:
+  # Keycloak dev (H2) database. Persists realm/client/user edits made in
+  # the admin console across recreates. `down -v` wipes it so the next
+  # boot re-seeds the `cf` realm from keycloak/realm-cf.json.
+  keycloak_data:
+  # Vault's file storage, plus the unseal key bootstrap.sh stashes there.
+  # This is what makes credentials entered in the console wizard outlive a
+  # restart. `down -v` wipes it: Vault re-initialises empty on the next
+  # boot, so re-run fixtures/seed-vault.sh and re-enter any wizard-created
+  # credentials.
+  vault_data:

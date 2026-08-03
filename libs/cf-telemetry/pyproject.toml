@@ -1,0 +1,27 @@
+[project]
+name = "cf-telemetry"
+version = "0.1.0"
+description = "OpenTelemetry tracing + Prometheus metrics shim for the connector framework (all deps optional)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+# Zero required deps: the point of this package is a single, tiny import
+# surface that services can rely on whether or not OTel / Prometheus are
+# actually installed in the current environment.
+dependencies = []
+
+[project.optional-dependencies]
+otel = [
+    "opentelemetry-api>=1.25",
+    "opentelemetry-sdk>=1.25",
+    "opentelemetry-exporter-otlp-proto-http>=1.25",
+]
+prometheus = ["prometheus-client>=0.20"]
+test = ["pytest>=8.2", "pytest-asyncio>=0.23"]
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cf_telemetry"]

@@ -1,0 +1,35 @@
+# Authorization model for the connector framework.
+#
+# Types and relations mirror the roadmap's Phase 9 shape:
+#
+#   caller       — the human or agent principal (subject of a JWT)
+#   tenant       — enterprise tenant; carries `member` for enrolled callers
+#   connector    — a published connector; belongs to exactly one tenant
+#                  (via the `tenant` relation) and can be read by any
+#                  tenant member (via `can_read: member from tenant`)
+#   tool         — a `<connector>__<tool>` MCP tool exposed by a connector;
+#                  `can_invoke` is granted directly (JIT / approval token)
+#                  OR derived from `can_read` on the parent connector
+#
+# `cf policy sync` uploads this file to OpenFGA and records the returned
+# `authorization_model_id`; the runtime edge sends it with every check
+# so upgrades are atomic.
+
+model
+  schema 1.1
+
+type caller
+
+type tenant
+  relations
+    define member: [caller]
+
+type connector
+  relations
+    define tenant: [tenant]
+    define can_read: member from tenant
+
+type tool
+  relations
+    define connector: [connector]
+    define can_invoke: [caller, tenant#member] or can_read from connector

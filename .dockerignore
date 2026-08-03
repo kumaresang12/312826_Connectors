@@ -1,0 +1,48 @@
+# Files that don't belong in the workspace image.
+#
+# Everything the shared Dockerfile needs (source, pyproject files,
+# lockfile) lives outside these directories, so pruning them keeps
+# the build context small and avoids invalidating the cache on
+# unrelated changes.
+
+# Version control + editor state.
+.git/
+.gitignore
+.gitattributes
+.vscode/
+.idea/
+
+# Local .env / .envrc files. Compose passes env explicitly.
+.env
+.env.local
+.envrc
+*.env
+
+# Python build/test caches.
+__pycache__/
+*.pyc
+*.pyo
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+htmlcov/
+.coverage
+coverage.xml
+*.egg-info/
+
+# Web console build output (not needed by any Python service image).
+web-console/node_modules/
+web-console/dist/
+web-console/.turbo/
+
+# Docs preview + site outputs.
+docs/site/build/
+docs/site/.docusaurus/
+
+# Alembic in-place artefacts under services/*.
+services/*/.artifacts/
+services/*/.hypothesis/
+
+# The Docker context itself.
+deploy/local/*.tar

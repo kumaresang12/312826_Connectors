@@ -1,0 +1,166 @@
+# The control plane: the console's gateway, the pipeline engine, and the
+# writable registry.
+#
+# WHY MIGRATIONS ARE initContainers, NOT JOBS. docs/deployment/kubernetes.md
+# describes these as Jobs, which is right for a release pipeline. Here the goal
+# is a re-runnable installer, and a Job's spec is largely immutable — a second
+# `up.sh` would fail to re-apply one, so the script would need delete-then-wait
+# orchestration for seven of them. An initContainer is idempotent by
+# construction (`alembic upgrade head` on a migrated database is a no-op), runs
+# before the app container by definition, and keeps the ordering in the object
+# rather than in the shell. The app container still never migrates itself,
+# which is the property that mattered.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: control-plane-api
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: control-plane-api }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: control-plane-api }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: control-plane-api }
+    spec:
+      initContainers:
+        - name: wait-for-postgres
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - "until /workspace/.venv/bin/python -c \"import socket; socket.create_connection(('postgres', 5432), 2)\" 2>/dev/null; do echo 'waiting for postgres'; sleep 2; done"
+        - name: migrate
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - "cd /workspace/services/control-plane-api && exec /workspace/.venv/bin/alembic upgrade head"
+          env:
+            - name: CF_CONTROL_DATABASE_URL
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: DATABASE_URL } }
+        - name: wait-for-kafka
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          # The run-results consumer self-retries, so this only avoids a noisy
+          # startup in the common case.
+          args:
+            - "sh"
+            - "-c"
+            - "until /workspace/.venv/bin/python -c \"import socket; socket.create_connection(('kafka', 9092), 2)\" 2>/dev/null; do echo 'waiting for kafka'; sleep 2; done"
+      containers:
+        - name: control-plane-api
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          # The shared image's CMD is baked for one service, so every Deployment
+          # names its own module and port explicitly.
+          #
+          # `args` rather than `command`, throughout: in Kubernetes `command`
+          # replaces the ENTRYPOINT, which here is tini. Losing tini means
+          # losing signal forwarding, and a Kafka consumer that never sees
+          # SIGTERM leaves its group by timeout instead of leaving cleanly.
+          # Overriding `args` is what compose's `command:` actually does.
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m control_plane_api --port 8080"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            - { name: CF_CONTROL_HOST, value: "0.0.0.0" }
+            - { name: CF_CONTROL_PORT, value: "8080" }
+            # Postgres-backed: packages, connector instances, checkpoints, PATs,
+            # audit, RBAC, graduation, rings and MCP policies all live here.
+            # Empty string falls back to the ephemeral in-memory repository.
+            - name: CF_CONTROL_DATABASE_URL
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: DATABASE_URL } }
+            # Browser origins allowed to call the API directly: the console
+            # container on 8091, and a local `vite dev` on 5173.
+            - { name: CF_CONTROL_CORS_ALLOW_ORIGINS, value: "http://localhost:8091,http://localhost:5173" }
+            # Console-gateway reverse-proxy upstreams. Each `/v1/<prefix>` is
+            # forwarded to the matching satellite; leaving one unset makes that
+            # console page show a 503 ProblemDetail, so every satellite that
+            # runs in this namespace is wired.
+            - { name: CF_CONTROL_APPROVALS_URL, value: "http://approvals:8085" }
+            - { name: CF_CONTROL_DLQ_REPLAY_URL, value: "http://dlq-replay:8088" }
+            - { name: CF_CONTROL_SCHEMA_PROXY_URL, value: "http://schema-registry-proxy:8089" }
+            - { name: CF_CONTROL_WEBHOOKS_URL, value: "http://northbound-webhooks:8083" }
+            - { name: CF_CONTROL_DLP_URL, value: "http://dlp:8087" }
+            - { name: CF_CONTROL_NORTHBOUND_REST_URL, value: "http://northbound-rest:8081" }
+            # Pull-side ingestion trigger, so the Playground can start a corpus
+            # backfill. Unset makes /v1/ingestion/* return 503.
+            - { name: CF_CONTROL_INGESTION_URL, value: "http://ingestion-worker:8092" }
+            # Push side: where a pipeline's *memory* sink is delivered, as a
+            # signed EventEnvelope, so the write runs the same governed pipeline
+            # (chunk · DLP · classify · cite · ACL) as the ingestion lane.
+            - { name: CF_CONTROL_MEMORY_SINK_URL, value: "http://ingestion-webhook-sink:8093" }
+            - name: CF_CONTROL_MEMORY_SINK_SECRET
+              valueFrom: { secretKeyRef: { name: cf-secrets, key: WEBHOOK_SINK_SECRET } }
+            # Automatic pipeline triggers: the schedule loop polls for due
+            # pipelines, the event consumer subscribes to cf.events.* by pattern
+            # so a new tenant's topic is picked up without a restart. Both are
+            # no-ops when no pipeline uses that trigger.
+            - { name: CF_CONTROL_PIPELINE_TRIGGERS_ENABLED, value: "true" }
+            - { name: CF_CONTROL_PIPELINE_TICK_SECONDS, value: "5" }
+            # A scheduled run has no caller whose Authorization could be
+            # forwarded, so it presents a service credential of its own. Empty
+            # is fine here because northbound-rest is permissive in this stack.
+            - name: CF_CONTROL_PIPELINE_RUNTIME_TOKEN
+              valueFrom: { secretKeyRef: { name: cf-secrets, key: CONTROL_TOKEN } }
+            # The `connection.write` sink fires irreversible side effects on a
+            # trigger, so the per-run cap is low: an event carrying thousands of
+            # records must not become thousands of vendor calls.
+            - { name: CF_CONTROL_PIPELINE_MAX_WRITES, value: "25" }
+            - { name: CF_CONTROL_PIPELINE_WRITE_TIMEOUT_SECONDS, value: "60" }
+            # Writes whose capability declares gate=human|jit park until a human
+            # decides; this loop is what resumes them. Set to "true" to gate
+            # every write regardless of what the manifest says.
+            - { name: CF_CONTROL_PIPELINE_REQUIRE_APPROVAL_FOR_WRITES, value: "false" }
+            - { name: CF_CONTROL_PIPELINE_APPROVAL_TICK_SECONDS, value: "10" }
+            - { name: CF_CONTROL_ALERTMANAGER_URL, value: "http://alertmanager:9093" }
+            # VAULT_URL alone enables read-only lease introspection; the token
+            # additionally lets the create-connection wizard write credentials
+            # on the user's behalf, so operators never touch Vault paths.
+            - { name: CF_CONTROL_VAULT_URL, value: "http://vault:8200" }
+            - name: CF_CONTROL_VAULT_TOKEN
+              valueFrom: { secretKeyRef: { name: cf-secrets, key: VAULT_TOKEN } }
+            # Must match the mount the runtime and ingestion workers read from.
+            - { name: CF_CONTROL_VAULT_KV_MOUNT, value: "secret" }
+            # Run-results consumer: subscribe to cf.results.{connector} and flip
+            # the console-facing run pending -> succeeded/failed.
+            - { name: CF_CONTROL_KAFKA_BOOTSTRAP_SERVERS, value: "kafka:9092" }
+            - name: CF_CONTROL_KAFKA_CONNECTORS
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: CONNECTORS } }
+            # Auto-seed the platform's own MCP server into the console registry.
+            # That registry is in-process, so without this the northbound-mcp
+            # gateway would vanish from the console on every restart.
+            - { name: CF_CONTROL_MCP_SEED_SERVER_NAME, value: "northbound-mcp" }
+            - { name: CF_CONTROL_MCP_SEED_SERVER_URL, value: "http://northbound-mcp:8084" }
+            - { name: CF_CONTROL_MCP_SEED_SERVER_DISPLAY_NAME, value: "Northbound MCP (platform)" }
+            - { name: CF_CONTROL_MCP_SEED_SERVER_DESCRIPTION, value: "Platform MCP gateway. Exposes whitelisted connector capabilities as tools (tools/call -> control-plane :execute -> runtime)." }
+            - { name: CF_CONTROL_MCP_SEED_SERVER_TOOLS, value: "github__list_issues,github__list_pull_requests,github__list_commits,github__get_repo,aws-s3__list_objects,aws-s3__get_object" }
+          ports:
+            - { containerPort: 8080, name: http }
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8080 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 15
+            failureThreshold: 6
+          resources:
+            requests: { cpu: 100m, memory: 384Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: control-plane-api
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: control-plane-api }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: control-plane-api }
+  ports:
+    - { port: 8080, targetPort: 8080, nodePort: 30080 }

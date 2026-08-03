@@ -1,0 +1,18 @@
+"""Smoke test for the generated {{connector_slug}} connector."""
+from __future__ import annotations
+
+import pytest
+from cf_sdk import ConnectorPlugin, SupportsStreaming
+from {{package_module}} import {{package_class}}
+
+
+def test_is_a_connector_plugin() -> None:
+    c = {{package_class}}()
+    assert isinstance(c, ConnectorPlugin)
+    assert isinstance(c, SupportsStreaming)
+
+
+@pytest.mark.asyncio
+async def test_spec_declares_consume_topic() -> None:
+    pkg = await {{package_class}}().spec()
+    assert {c.name for c in pkg.capabilities} == {"consume_topic"}

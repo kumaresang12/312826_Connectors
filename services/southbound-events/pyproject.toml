@@ -1,0 +1,49 @@
+[project]
+name = "southbound-events"
+version = "0.1.0"
+description = "Inbound event intake: drains vendor events from the client's in-region AWS queue, dedupes them, and republishes them as EventEnvelopes."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+dependencies = [
+    "cf-core",
+    "cf-telemetry",
+    "cf-http",
+    "fastapi>=0.111",
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.2",
+    # uvicorn is required by the service container. Kept out of an
+    # extra because uv 0.4.20 does not traverse workspace-member extras
+    # from the root sync, so a root `uv sync` would ship a broken image.
+    "uvicorn[standard]>=0.30",
+]
+
+[project.optional-dependencies]
+# The SQS source only loads when the service actually runs against AWS;
+# every test drives the in-memory source instead.
+aws = [
+    "boto3>=1.34",
+]
+# Durable seen-store. The whole point of the SQL backend is that dedup
+# survives a restart, which an in-process LRU cannot promise.
+sql = [
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    "aiosqlite>=0.20",
+    "asyncpg>=0.29",
+]
+test = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "httpx>=0.27",
+    "sqlalchemy>=2.0",
+    "aiosqlite>=0.20",
+]
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/southbound_events"]

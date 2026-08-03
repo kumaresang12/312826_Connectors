@@ -1,0 +1,19 @@
+family: rest
+description: Starter repo for REST connectors — poll or webhook.
+templates:
+  - name: rest-pull
+    mode: BATCH
+    trait: SupportsPagination
+  - name: rest-webhook
+    mode: WEBHOOK
+    trait: null
+conformance:
+  # Executed by tests/test_conformance.py in this directory.
+  smoke:
+    - spec_succeeds
+    - nine_methods_present
+    - wave_target_declared
+    - classification_declared
+    - blast_radius_declared
+    - gate_declared
+reference_implementation: connectors/salesforce-orders/

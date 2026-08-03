@@ -1,0 +1,35 @@
+[project]
+name = "schema-registry-proxy"
+version = "0.1.0"
+description = "Thin FastAPI proxy in front of a schema registry that enforces the connector-framework compat rules (Phase 5.5)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+dependencies = [
+    "cf-core",
+    "cf-telemetry",
+    "cf-http",
+    "fastapi>=0.111",
+    "httpx>=0.27",
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.2",
+    # uvicorn is required by the service container; moved out of
+    # [server] extra because uv 0.4.20 does not traverse workspace-
+    # member extras from the root sync.
+    "uvicorn[standard]>=0.30",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "httpx>=0.27",
+]
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/schema_registry_proxy"]

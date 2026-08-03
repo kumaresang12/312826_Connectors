@@ -1,0 +1,264 @@
+{
+  "realm": "cf",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "accessTokenLifespan": 900,
+  "clientScopes": [
+    {
+      "name": "cf-tenant-scope",
+      "description": "Emits the cf_tenant claim (from a user attribute) and adds the control-plane + MCP audiences. Assigned as a default scope to every framework client so every token routes to a tenant.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "subject",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "consentRequired": false,
+          "config": {
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "cf_tenant",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "cf_tenant",
+            "claim.name": "cf_tenant",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "cf-audience-control",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "cf-control",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "cf-audience-mcp",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "cf-mcp",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "platform:admin",
+      "description": "Marks a caller as a cross-tenant platform operator. Its presence in the token 'scope' claim is what control-plane authz checks (PLATFORM_ADMIN_SCOPE). Assigned as a default scope ONLY to the privileged cf-admin client.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      }
+    },
+    {
+      "name": "profile",
+      "description": "OIDC standard profile scope. Recreated here because supplying a clientScopes array in a realm import replaces Keycloak's built-ins; the console requests 'openid profile email' so both must exist.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true"
+      },
+      "protocolMappers": [
+        {
+          "name": "username",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-property-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "username",
+            "claim.name": "preferred_username",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "full name",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-full-name-mapper",
+          "consentRequired": false,
+          "config": {
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "email",
+      "description": "OIDC standard email scope (recreated; see the profile scope note).",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true"
+      },
+      "protocolMappers": [
+        {
+          "name": "email",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-property-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "email",
+            "claim.name": "email",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "email verified",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-property-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "emailVerified",
+            "claim.name": "email_verified",
+            "jsonType.label": "boolean",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "cf-console",
+      "name": "Connector Framework Console (tenant users)",
+      "description": "Confidential client the web console + /v1/auth/token broker use. Tenant users authenticate here; the cf_tenant claim locks their session. No platform:admin scope.",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "cf-console-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "http://localhost:8091/*",
+        "http://localhost:5173/*"
+      ],
+      "webOrigins": [
+        "http://localhost:8091",
+        "http://localhost:5173"
+      ],
+      "attributes": {
+        "post.logout.redirect.uris": "http://localhost:8091/*##http://localhost:5173/*"
+      },
+      "defaultClientScopes": [
+        "cf-tenant-scope",
+        "profile",
+        "email"
+      ],
+      "optionalClientScopes": []
+    },
+    {
+      "clientId": "cf-admin",
+      "name": "Connector Framework Console (platform operators)",
+      "description": "Confidential client for the orchestrator / platform admins. Carries platform:admin so it can create tenants and cross-tenant bindings.",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "cf-admin-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "http://localhost:8091/*"
+      ],
+      "attributes": {
+        "post.logout.redirect.uris": "http://localhost:8091/*"
+      },
+      "defaultClientScopes": [
+        "cf-tenant-scope",
+        "profile",
+        "email",
+        "platform:admin"
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "platform-admin",
+      "enabled": true,
+      "email": "admin@cf.local",
+      "emailVerified": true,
+      "firstName": "Platform",
+      "lastName": "Admin",
+      "attributes": {
+        "cf_tenant": ["platform"]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "admin123",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "username": "acme-user",
+      "enabled": true,
+      "email": "user@acme.local",
+      "emailVerified": true,
+      "firstName": "Acme",
+      "lastName": "User",
+      "attributes": {
+        "cf_tenant": ["acme-eu"]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "acme123",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "username": "beta-user",
+      "enabled": true,
+      "email": "user@beta.local",
+      "emailVerified": true,
+      "firstName": "Beta",
+      "lastName": "User",
+      "attributes": {
+        "cf_tenant": ["beta-us"]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "beta123",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

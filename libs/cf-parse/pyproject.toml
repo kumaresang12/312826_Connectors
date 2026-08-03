@@ -1,0 +1,29 @@
+[project]
+name = "cf-parse"
+version = "0.1.0"
+description = "Phase 13 ingestion primitives: layout-aware block model, HTML/MD/TXT parsers, and a token-budget chunker (default 384/64)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "pydantic>=2.7,<3",
+    "cf-core>=0.1.0",
+    "cf-dlp>=0.1.0",
+]
+
+# `import cf_parse` must stay wire-free -- the ingestion service and
+# the connector runtime import the block model + chunker without
+# pulling in HTTP clients or heavyweight parsers. Optional parsers
+# (docx, pdf) will live behind extras when they land.
+[project.optional-dependencies]
+test = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+]
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cf_parse"]

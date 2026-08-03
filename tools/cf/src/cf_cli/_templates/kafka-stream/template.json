@@ -1,0 +1,13 @@
+{
+  "name": "kafka-stream",
+  "description": "Kafka consumer streaming connector (SupportsStreaming).",
+  "variables": {
+    "connector_slug":         {"help": "kebab-case connector id.", "default": "my-kafka"},
+    "connector_display_name": {"help": "Human-facing display name.", "default": "My Kafka"},
+    "connector_version":      {"help": "Semver of the initial release.", "default": "0.1.0"},
+    "package_module":         {"help": "Python module (snake_case).", "default": "cf_connector_my_kafka"},
+    "package_class":          {"help": "PascalCase plugin class.", "default": "MyKafkaConnector"},
+    "vendor":                 {"help": "Vendor string.", "default": "connector-framework"}
+  },
+  "rewrite_paths": ["src/{{package_module}}"]
+}

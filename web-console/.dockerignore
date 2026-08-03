@@ -1,0 +1,30 @@
+# Keep the web-console build context small.
+#
+# The build stage runs `npm install` inside the image, so we must NOT
+# ship node_modules from the host (it may be arch-mismatched anyway).
+# Everything else here is either a build output or editor state that
+# would just bust Docker's cache on unrelated changes.
+
+# Dependencies (re-installed inside the image).
+node_modules/
+
+# Build outputs.
+.output/
+.tanstack/
+.wrangler/
+dist/
+
+# Editor + VCS state.
+.git/
+.gitignore
+.vscode/
+.idea/
+
+# Local envs — the console reads VITE_API_BASE_URL from the build ARG.
+.env
+.env.local
+.env.*.local
+
+# The Dockerfile itself doesn't need to be in the context.
+Dockerfile
+.dockerignore

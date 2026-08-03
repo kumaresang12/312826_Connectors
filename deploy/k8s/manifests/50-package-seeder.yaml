@@ -1,0 +1,97 @@
+# Publish every connector package so the console's catalogue and its
+# 'New connection' wizard have something to offer.
+#
+# This one IS a Job rather than an initContainer: it is genuinely one-shot and
+# belongs to no single Deployment. up.sh deletes it before re-applying, because
+# a completed Job's pod template is immutable.
+#
+# Idempotent: re-publishing an already-published version is a no-op.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: package-seeder-flags
+  namespace: connector-framework
+data:
+  # Every package the local harness publishes. All 34 default to OFF in
+  # package_seeder.settings so that the seed golden cannot drift, which means
+  # each one has to be named. They live in a ConfigMap consumed via envFrom so
+  # the Job below stays readable and adding a connector is a one-line edit.
+  CF_SEED_POSTGRES_CDC: "1"
+  CF_SEED_GITHUB: "1"
+  CF_SEED_S3: "1"
+  CF_SEED_SERVICENOW: "1"
+  CF_SEED_SHAREPOINT: "1"
+  CF_SEED_CONFLUENCE: "1"
+  CF_SEED_ENTRA_ID: "1"
+  CF_SEED_AWS_COMPUTE: "1"
+  CF_SEED_SLACK: "1"
+  CF_SEED_MICROSOFT_TEAMS: "1"
+  CF_SEED_EMAIL_SMTP: "1"
+  CF_SEED_MONITORING_APM: "1"
+  CF_SEED_MULESOFT: "1"
+  CF_SEED_TIDAL_SCHEDULER: "1"
+  CF_SEED_MFT: "1"
+  CF_SEED_AWS_COST: "1"
+  CF_SEED_JDE: "1"
+  CF_SEED_PKI_ACME: "1"
+  CF_SEED_AWS_WORKSPACES: "1"
+  CF_SEED_GENESYS: "1"
+  CF_SEED_INTUNE: "1"
+  CF_SEED_SAP: "1"
+  CF_SEED_BACKUP: "1"
+  CF_SEED_MDM: "1"
+  CF_SEED_MSSQL: "1"
+  CF_SEED_ORACLE: "1"
+  CF_SEED_RPA: "1"
+  CF_SEED_SOFTWARE_DIST: "1"
+  CF_SEED_SAP_PI: "1"
+  CF_SEED_LOG_PIPELINE: "1"
+  CF_SEED_TERRAFORM: "1"
+  CF_SEED_NETWORK_CONTROLLER: "1"
+  CF_SEED_FIREWALL: "1"
+  CF_SEED_NAC_SWG: "1"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: package-seeder
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: package-seeder }
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: package-seeder }
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        - name: wait-for-control-plane
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          # Readiness, not just a listening socket: the seeder's first call is a
+          # publish, which needs the database behind the API to be migrated.
+          args:
+            - "sh"
+            - "-c"
+            - |
+              until /workspace/.venv/bin/python -c "import urllib.request; urllib.request.urlopen('http://control-plane-api:8080/readyz', timeout=3)" 2>/dev/null; do
+                echo 'waiting for control-plane-api to be ready'; sleep 3
+              done
+      containers:
+        - name: package-seeder
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m package_seeder"]
+          env:
+            - { name: CF_SEEDER_CONTROL_PLANE_URL, value: "http://control-plane-api:8080" }
+            - { name: CF_SEEDER_PRINCIPAL, value: "spiffe://local/package-seeder" }
+            # A keycloak-mode control plane rejects header trust, so the seeder
+            # would need a platform-admin PAT. Empty here: this stack trusts
+            # headers, which is what makes a fresh database seedable at all —
+            # the PAT lives IN that database, so on first boot there is none.
+            - name: CF_SEEDER_CONTROL_TOKEN
+              valueFrom: { secretKeyRef: { name: cf-secrets, key: CONTROL_TOKEN } }
+          envFrom:
+            - configMapRef: { name: package-seeder-flags }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }

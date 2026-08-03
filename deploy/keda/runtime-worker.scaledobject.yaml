@@ -1,0 +1,62 @@
+# KEDA ScaledObject for the runtime-worker deployment.
+#
+# Scales the worker replica count based on the Kafka consumer lag gauge
+# ``cf_kafka_consumer_lag`` (emitted by ``runtime_worker.kafka.KafkaSource``
+# via ``libs/cf-telemetry``). Threshold is the *per-replica* lag we're
+# willing to tolerate; when the summed lag across partitions exceeds
+# ``threshold * currentReplicas`` KEDA scales up, and back down when it
+# stays below for ``cooldownPeriod`` seconds.
+#
+# Downstream environments override the Prometheus ``serverAddress`` and
+# the target deployment ``name`` in a kustomize overlay; the shape here
+# is the source of truth we assert on in the tests.
+
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: runtime-worker
+  namespace: connector-framework
+  labels:
+    app.kubernetes.io/name: runtime-worker
+    app.kubernetes.io/part-of: connector-framework
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: runtime-worker
+  pollingInterval: 15       # how often KEDA queries Prometheus, seconds
+  cooldownPeriod: 300       # min time before scaling back down, seconds
+  minReplicaCount: 1
+  maxReplicaCount: 50
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          # Bursty inbound lag is common; allow doubling every 30s so a
+          # sudden surge doesn't queue for minutes.
+          stabilizationWindowSeconds: 30
+          policies:
+            - type: Percent
+              value: 100
+              periodSeconds: 30
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Percent
+              value: 25
+              periodSeconds: 60
+  triggers:
+    - type: prometheus
+      metadata:
+        # Overridden per environment; the shape is a plain HTTP endpoint
+        # to a Prometheus / Thanos query API.
+        serverAddress: http://prometheus.observability.svc:9090
+        # Sum lag across all partitions for the worker's consumer group.
+        # Alertmanager already fires on runaway lag; KEDA reacts sooner
+        # by scaling out instead of paging.
+        query: >
+          sum(cf_kafka_consumer_lag{service="runtime-worker"})
+        # Per-replica lag budget: 500 messages. Tune per connector mix.
+        threshold: "500"
+        # Prometheus authentication is optional in staging; production
+        # overlays wire ``authModes: bearer`` + a TriggerAuthentication.

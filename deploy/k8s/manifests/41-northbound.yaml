@@ -1,0 +1,295 @@
+# The northbound plane: the four surfaces a consumer actually calls —
+# REST dispatch, the event bus, webhook subscriptions, and the MCP gateway.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: northbound-rest
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: northbound-rest }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: northbound-rest }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: northbound-rest }
+    spec:
+      initContainers:
+        - name: wait-for-postgres
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - "until /workspace/.venv/bin/python -c \"import socket; socket.create_connection(('postgres', 5432), 2)\" 2>/dev/null; do echo 'waiting for postgres'; sleep 2; done"
+        - name: migrate
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - "cd /workspace/services/northbound-rest && exec /workspace/.venv/bin/alembic upgrade head"
+          env:
+            - name: CF_NR_DATABASE_URL
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: DATABASE_URL } }
+      containers:
+        - name: northbound-rest
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m northbound_rest --port 8081"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            - { name: CF_NR_HOST, value: "0.0.0.0" }
+            - { name: CF_NR_PORT, value: "8081" }
+            # A JSON seed file of connections, read *through* into the SQL store
+            # on boot when the table is empty. Empty means no seed.
+            - { name: CF_NR_CONNECTIONS_FILE, value: "" }
+            # Postgres-backed so a console-created connection survives restarts
+            # and is reachable by the runtime plane without a file edit.
+            - name: CF_NR_DATABASE_URL
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: DATABASE_URL } }
+            # This service co-locates an in-process scheduler, which reads
+            # CF_SCHEDULER_* from its OWN environment. Without a Kafka backend it
+            # falls back to an in-memory bus, dispatched runs never reach the
+            # standalone runtime-worker, and they sit "pending" forever.
+            - { name: CF_SCHEDULER_BUS_BACKEND, value: "kafka" }
+            - { name: CF_SCHEDULER_KAFKA_BOOTSTRAP_SERVERS, value: "kafka:9092" }
+          ports:
+            - { containerPort: 8081, name: http }
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8081 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8081 }
+            periodSeconds: 15
+            failureThreshold: 6
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: northbound-rest
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: northbound-rest }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: northbound-rest }
+  ports:
+    - { port: 8081, targetPort: 8081, nodePort: 30081 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: northbound-events
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: northbound-events }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: northbound-events }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: northbound-events }
+    spec:
+      initContainers:
+        - name: wait-for-kafka
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - "until /workspace/.venv/bin/python -c \"import socket; socket.create_connection(('kafka', 9092), 2)\" 2>/dev/null; do echo 'waiting for kafka'; sleep 2; done"
+      containers:
+        - name: northbound-events
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m northbound_events --port 8082"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            - { name: CF_NORTHBOUND_EVENTS_HOST, value: "0.0.0.0" }
+            - { name: CF_NORTHBOUND_EVENTS_PORT, value: "8082" }
+            # Without this, publish accepts envelopes onto an in-process bus
+            # nothing outside the pod can read — a 202 that means nothing.
+            # Kafka makes the fan-out real, and is what the webhook plane reads.
+            - { name: CF_EVENTS_KAFKA_BOOTSTRAP_SERVERS, value: "kafka:9092" }
+          ports:
+            - { containerPort: 8082, name: http }
+          readinessProbe:
+            httpGet: { path: /v1/events/health, port: 8082 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: northbound-events
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: northbound-events }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: northbound-events }
+  ports:
+    - { port: 8082, targetPort: 8082, nodePort: 30082 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: northbound-webhooks
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: northbound-webhooks }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: northbound-webhooks }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: northbound-webhooks }
+    spec:
+      initContainers:
+        - name: wait-for-postgres
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - "until /workspace/.venv/bin/python -c \"import socket; socket.create_connection(('postgres', 5432), 2)\" 2>/dev/null; do echo 'waiting for postgres'; sleep 2; done"
+        - name: migrate
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - "cd /workspace/services/northbound-webhooks && exec /workspace/.venv/bin/alembic upgrade head"
+          env:
+            - name: CF_WEBHOOKS_DATABASE_URL
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: DATABASE_URL } }
+      containers:
+        - name: northbound-webhooks
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m northbound_webhooks --port 8083"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            - { name: CF_WEBHOOKS_HOST, value: "0.0.0.0" }
+            - { name: CF_WEBHOOKS_PORT, value: "8083" }
+            # Runs the delivery consumer in-process alongside the admin API.
+            # Unset gives the admin API only: subscriptions manageable but
+            # never fired.
+            - { name: CF_WEBHOOKS_KAFKA_BOOTSTRAP_SERVERS, value: "kafka:9092" }
+            # Postgres-backed so subscriptions and their HMAC secrets survive
+            # a restart.
+            - name: CF_WEBHOOKS_DATABASE_URL
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: DATABASE_URL } }
+          ports:
+            - { containerPort: 8083, name: http }
+          readinessProbe:
+            httpGet: { path: /v1/webhooks/health, port: 8083 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: northbound-webhooks
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: northbound-webhooks }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: northbound-webhooks }
+  ports:
+    - { port: 8083, targetPort: 8083, nodePort: 30083 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: northbound-mcp
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: northbound-mcp }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: northbound-mcp }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: northbound-mcp }
+    spec:
+      containers:
+        - name: northbound-mcp
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m northbound_mcp --port 8084"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            - { name: CF_MCP_HOST, value: "0.0.0.0" }
+            - { name: CF_MCP_PORT, value: "8084" }
+            # Runtime bridge: tools/call -> control-plane :execute -> runtime.
+            - { name: CF_MCP_CONTROL_PLANE_URL, value: "http://control-plane-api:8080" }
+            # The one place that decides which capabilities an LLM can reach.
+            # Titles, descriptions and versions come from the published
+            # manifest, so only the decision lives here; anything not named is
+            # invisible, which is what keeps MCP zero-exposure by default.
+            #
+            # Reads only. Writes and actions belong behind the policy plane's
+            # approval gates, not in an agent's tool list — and every connector
+            # named must have a real connection for the tenant, or its tools
+            # would list and then fail on call.
+            - name: CF_MCP_EXPOSURE
+              value: |-
+                [
+                  {"connector": "github", "tenant": "acme-eu",
+                   "connections": "acme-github-eu,acme-github-bmadx",
+                   "capabilities": ["list_issues", "list_pull_requests",
+                                    "list_commits", "get_issue", "get_repo"]},
+                  {"connector": "aws-s3", "tenant": "acme-eu",
+                   "connections": "acme-s3-accenture,s3-karthik",
+                   "capabilities": ["list_objects", "get_object"]},
+                  {"connector": "servicenow", "tenant": "acme-eu",
+                   "connections": "acme-servicenow-dev",
+                   "capabilities": ["list_incidents", "list_changes", "get_record"]}
+                ]
+            # Legacy hand-seeded entries. Superseded by CF_MCP_EXPOSURE for the
+            # catalog, but still the source of the hand-written input schemas a
+            # manifest cannot express, so github/s3 tools stay fully typed.
+            - { name: CF_MCP_SEED_GITHUB, value: "1" }
+            - { name: CF_MCP_GITHUB_TENANT, value: "acme-eu" }
+            - { name: CF_MCP_GITHUB_CONNECTION, value: "acme-github-eu" }
+            - { name: CF_MCP_GITHUB_CONNECTIONS, value: "acme-github-eu,acme-github-bmadx" }
+            - { name: CF_MCP_GITHUB_CONNECTOR_VERSION, value: "0.2.0" }
+            - { name: CF_MCP_SEED_S3, value: "1" }
+            - { name: CF_MCP_S3_TENANT, value: "acme-eu" }
+            - { name: CF_MCP_S3_CONNECTION, value: "acme-s3-accenture" }
+            - { name: CF_MCP_S3_CONNECTOR_VERSION, value: "0.1.0" }
+          ports:
+            - { containerPort: 8084, name: http }
+          readinessProbe:
+            httpGet: { path: /v1/mcp/healthz, port: 8084 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: northbound-mcp
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: northbound-mcp }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: northbound-mcp }
+  ports:
+    - { port: 8084, targetPort: 8084, nodePort: 30084 }

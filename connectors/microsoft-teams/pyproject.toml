@@ -1,0 +1,32 @@
+[project]
+name = "cf-connector-microsoft-teams"
+version = "0.1.0"
+description = "Microsoft Teams connector over Graph (teams/channels/messages reads + post_message action, Entra client-credentials) — Wave 1 collaboration lane."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+dependencies = [
+    "cf-core",
+    "cf-sdk",
+    "httpx>=0.27",
+    "pydantic>=2.7,<3",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+]
+
+# Registered with the runtime worker's plugin loader; the runtime picks
+# this connector up via importlib.metadata.entry_points at boot.
+[project.entry-points."connector_framework.plugins"]
+microsoft-teams = "cf_connector_microsoft_teams:MicrosoftTeamsConnector"
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cf_connector_microsoft_teams"]

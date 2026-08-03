@@ -1,0 +1,379 @@
+# Background workers: the runtime executor, the retry loop, and the two
+# ingestion writers.
+#
+# None of these serve the host. The two ingestion services do listen — the
+# control plane calls them in-cluster — but their Services are ClusterIP only,
+# because an endpoint that ingests into tenant memory must not be reachable
+# from outside the cluster.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: runtime-worker
+  namespace: connector-framework
+  labels:
+    app.kubernetes.io/name: runtime-worker
+    app.kubernetes.io/part-of: connector-framework
+spec:
+  # deploy/keda/runtime-worker.scaledobject.yaml targets this Deployment by
+  # name in this namespace, so installing KEDA is all it takes to have the
+  # worker scale on Kafka consumer lag.
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: runtime-worker }
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: runtime-worker
+        app.kubernetes.io/part-of: connector-framework
+    spec:
+      initContainers:
+        - name: wait-for-deps
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          # The CDC reference connector streams from the demo Postgres, so its
+          # wal2json slot must exist before the worker starts.
+          args:
+            - "sh"
+            - "-c"
+            - |
+              for target in postgres:5432 kafka:9092 vault:8200 demo-postgres:5432; do
+                host=${target%%:*}; port=${target##*:}
+                until /workspace/.venv/bin/python -c "import socket; socket.create_connection(('$host', $port), 2)" 2>/dev/null; do
+                  echo "waiting for $target"; sleep 2
+                done
+              done
+      containers:
+        - name: runtime-worker
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          # A loop, not an ASGI app: `--port` is unsupported.
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m runtime_worker"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            # The pod name rather than compose's fixed "worker-local". Once KEDA
+            # scales this past one replica the node id has to be distinct per
+            # pod, or the fleet reports itself as a single worker.
+            - name: CF_WORKER_NODE_ID
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - { name: CF_WORKER_BUS_BACKEND, value: "kafka" }
+            - { name: CF_WORKER_KAFKA_BOOTSTRAP_SERVERS, value: "kafka:9092" }
+            - { name: CF_WORKER_KAFKA_GROUP_ID, value: "cf-runtime-worker" }
+            # Connectors this worker subscribes to. Empty makes the composition
+            # raise at boot.
+            - name: CF_WORKER_KAFKA_CONNECTORS
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: CONNECTORS } }
+            # Secret resolver. Empty leaves the unseeded in-memory resolver,
+            # which cannot resolve any vault:// ref — and the postgres-cdc demo
+            # keeps its database password in Vault.
+            - { name: CF_WORKER_VAULT_BROKER_URL, value: "http://vault:8200" }
+            - name: CF_WORKER_VAULT_BROKER_TOKEN
+              valueFrom: { secretKeyRef: { name: cf-secrets, key: VAULT_TOKEN } }
+          livenessProbe:
+            # No HTTP surface, so this uses the same `--check` contract the
+            # compose healthcheck does: build the wiring and exit 0. Slow and
+            # infrequent on purpose — it forks an interpreter each time.
+            exec: { command: ["/workspace/.venv/bin/python", "-m", "runtime_worker", "--check"] }
+            initialDelaySeconds: 30
+            periodSeconds: 60
+            timeoutSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 100m, memory: 384Mi }
+---
+# Self-healing retry loop. Consumes cf.runs.* (to remember every dispatch) and
+# cf.results.* (to react to outcomes) on its OWN consumer groups, so it never
+# steals from the worker or the control plane. A retryable_error is re-enqueued
+# onto cf.runs.* after capped exponential backoff with the same run_id and
+# attempt+1; once attempts are exhausted the run is dead-lettered onto cf.dlq.*
+# in the exact envelope dlq-replay already understands.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: retry-orchestrator
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: retry-orchestrator }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: retry-orchestrator }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: retry-orchestrator }
+    spec:
+      initContainers:
+        - name: wait-for-deps
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - |
+              for target in postgres:5432 kafka:9092; do
+                host=${target%%:*}; port=${target##*:}
+                until /workspace/.venv/bin/python -c "import socket; socket.create_connection(('$host', $port), 2)" 2>/dev/null; do
+                  echo "waiting for $target"; sleep 2
+                done
+              done
+        - name: migrate
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - "cd /workspace/services/retry-orchestrator && exec /workspace/.venv/bin/alembic upgrade head"
+          env:
+            - name: CF_RETRY_DATABASE_URL
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: DATABASE_URL } }
+      containers:
+        - name: retry-orchestrator
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m retry_orchestrator"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            - { name: CF_RETRY_KAFKA_BOOTSTRAP_SERVERS, value: "kafka:9092" }
+            # The same connector set the runtime worker hosts, so every
+            # dispatched run is tracked for retry.
+            - name: CF_RETRY_CONNECTORS
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: CONNECTORS } }
+            # Postgres-backed side-store so a scheduled retry survives a
+            # restart; an in-memory asyncio.sleep would forget it.
+            - name: CF_RETRY_DATABASE_URL
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: DATABASE_URL } }
+            # 5 total attempts, 1s -> 60s capped exponential backoff, 2s drain.
+            - { name: CF_RETRY_MAX_ATTEMPTS, value: "5" }
+            - { name: CF_RETRY_BASE_DELAY_SECONDS, value: "1" }
+            - { name: CF_RETRY_MAX_DELAY_SECONDS, value: "60" }
+            - { name: CF_RETRY_POLL_INTERVAL_SECONDS, value: "2" }
+          livenessProbe:
+            exec: { command: ["/workspace/.venv/bin/python", "-m", "retry_orchestrator", "--check"] }
+            initialDelaySeconds: 30
+            periodSeconds: 60
+            timeoutSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+---
+# Durable ingestion worker. Runs the Temporal adapter on the `cf-ingestion`
+# task queue: at boot it discovers installed connector plugins, reads active
+# connections from the control plane, and registers one Enterprise Memory
+# corpus per connection, then drives each corpus durably — a backfill survives
+# worker death and resumes from the last heartbeated page cursor.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ingestion-worker
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: ingestion-worker }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: ingestion-worker }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: ingestion-worker }
+    spec:
+      initContainers:
+        - name: wait-for-deps
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          # Waiting on the control plane means the first boot registers corpora
+          # rather than starting empty; waiting on Vault means a real backfill's
+          # first credential resolve does not race boot; waiting on Cognee means
+          # the first scheduled backfill does not race its database init.
+          args:
+            - "sh"
+            - "-c"
+            - |
+              for target in temporal:7233 control-plane-api:8080 vault:8200 cognee:8000; do
+                host=${target%%:*}; port=${target##*:}
+                until /workspace/.venv/bin/python -c "import socket; socket.create_connection(('$host', $port), 2)" 2>/dev/null; do
+                  echo "waiting for $target"; sleep 2
+                done
+              done
+      containers:
+        - name: ingestion-worker
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m ingestion"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            - { name: TEMPORAL_TARGET, value: "temporal:7233" }
+            - { name: TEMPORAL_NAMESPACE, value: "default" }
+            # In-process on-demand trigger API, reached only in-cluster by the
+            # control-plane proxy (CF_CONTROL_INGESTION_URL).
+            - { name: CF_INGEST_HTTP_ENABLED, value: "true" }
+            - { name: CF_INGEST_HTTP_PORT, value: "8092" }
+            - { name: CF_CONTROL_PLANE_URL, value: "http://control-plane-api:8080" }
+            # Service bearer for a keycloak-mode control plane. Empty means
+            # calls go out unauthenticated, which is what this stack's
+            # header-trust control plane expects.
+            - name: CF_INGEST_CONTROL_TOKEN
+              valueFrom: { secretKeyRef: { name: cf-secrets, key: CONTROL_TOKEN } }
+            # Vault so vault:// connection refs resolve to live credentials.
+            - { name: CF_INGEST_VAULT_ADDR, value: "http://vault:8200" }
+            - name: CF_INGEST_VAULT_TOKEN
+              valueFrom: { secretKeyRef: { name: cf-secrets, key: VAULT_TOKEN } }
+            # On boot, ensure a Temporal Schedule per (tenant, connector,
+            # corpus) so ingestion refreshes itself: first fire is a full
+            # backfill, then periodic deltas resuming from the last cursor.
+            - { name: CF_INGEST_SCHEDULE_ENABLED, value: "true" }
+            - { name: CF_INGEST_SCHEDULE_INTERVAL_S, value: "900" }
+            # Periodic reconcile: re-read the control plane, refresh the live
+            # registry in place, reconcile schedules — so a connection created
+            # AFTER boot becomes ingestible without a worker restart.
+            - { name: CF_INGEST_RECONCILE_ENABLED, value: "true" }
+            - { name: CF_INGEST_RECONCILE_INTERVAL_S, value: "60" }
+            # Throughput only: raising these changes speed, not outcome
+            # (counters, cursor, refusal order and stored chunks are invariant).
+            - { name: CF_INGEST_MAX_CONCURRENCY, value: "8" }
+            - { name: CF_INGEST_UPSERT_BATCH_SIZE, value: "32" }
+            # Cognee is the memory backend, matching `CF_MEMORY_BACKEND=cognee`
+            # — the default up.sh uses. Everything upstream (parsing, chunking,
+            # DLP refusal, classification, citations, cursor checkpoints) is
+            # unchanged; only the terminal sink moves.
+            - { name: CF_INGEST_MEMORY_BACKEND, value: "cognee" }
+            - { name: CF_INGEST_COGNEE_URL, value: "http://cognee:8000" }
+            - { name: CF_INGEST_COGNEE_EMAIL, value: "default_user@example.com" }
+            - { name: CF_INGEST_COGNEE_PASSWORD, value: "default_password" }
+            - { name: CF_INGEST_COGNEE_COGNIFY, value: "true" }
+            # Must fit a WHOLE PDF/DOCX — a truncated binary is corrupt and
+            # fails text extraction — so it sits far above the connector's
+            # 1 MiB single-object default.
+            - { name: CF_INGEST_BODY_MAX_BYTES, value: "67108864" }
+            # Synthetic credential-free corpus for durability demos; off.
+            - { name: CF_INGEST_DEMO, value: "0" }
+          ports:
+            - { containerPort: 8092, name: http }
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8092 }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 100m, memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ingestion-worker
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: ingestion-worker }
+spec:
+  # ClusterIP, deliberately. Nothing outside the cluster should reach the
+  # trigger API — the same invariant compose keeps by publishing no host port.
+  selector: { app.kubernetes.io/name: ingestion-worker }
+  ports:
+    - { port: 8092, targetPort: 8092 }
+---
+# Webhook -> Enterprise Memory receiver. Translates an HMAC-signed delivery
+# into the same governed upserts the Temporal lane performs.
+#
+# An event names its objects; it does not carry them, because the event plane
+# is bounded (the :execute buffer refuses a result over 4 MiB). So the receiver
+# reads each body from the source itself, in-process, through the connector's
+# own fetch_capability — which is why it needs the same control-plane and Vault
+# wiring the lane has. That is what makes object size irrelevant to whether a
+# document can be ingested.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ingestion-webhook-sink
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: ingestion-webhook-sink }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: ingestion-webhook-sink }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: ingestion-webhook-sink }
+    spec:
+      initContainers:
+        - name: wait-for-deps
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - |
+              for target in control-plane-api:8080 vault:8200 cognee:8000; do
+                host=${target%%:*}; port=${target##*:}
+                until /workspace/.venv/bin/python -c "import socket; socket.create_connection(('$host', $port), 2)" 2>/dev/null; do
+                  echo "waiting for $target"; sleep 2
+                done
+              done
+      containers:
+        - name: ingestion-webhook-sink
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m ingestion.webhook_sink"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            - { name: CF_INGEST_SINK_HOST, value: "0.0.0.0" }
+            - { name: CF_INGEST_SINK_PORT, value: "8093" }
+            # The service refuses to boot without this: an endpoint that ingests
+            # unsigned bodies would be an injection path into tenant memory. It
+            # must equal the sender's secret, or every delivery is a 401 — which
+            # is why both sides read the one Secret key.
+            - name: CF_INGEST_SINK_SECRET
+              valueFrom: { secretKeyRef: { name: cf-secrets, key: WEBHOOK_SINK_SECRET } }
+            # Documents from this path get their own corpus so they stay
+            # distinguishable from the lane's, and the two writers cannot race
+            # on the same doc_id.
+            - { name: CF_INGEST_SINK_CORPUS_SUFFIX, value: "-webhook" }
+            - { name: CF_INGEST_SINK_HYDRATE, value: "1" }
+            - { name: CF_CONTROL_PLANE_URL, value: "http://control-plane-api:8080" }
+            - name: CF_INGEST_CONTROL_TOKEN
+              valueFrom: { secretKeyRef: { name: cf-secrets, key: CONTROL_TOKEN } }
+            - { name: CF_INGEST_VAULT_ADDR, value: "http://vault:8200" }
+            - name: CF_INGEST_VAULT_TOKEN
+              valueFrom: { secretKeyRef: { name: cf-secrets, key: VAULT_TOKEN } }
+            # One document is held in memory to extract text from it, so this
+            # bounds memory rather than throughput. An object above it is
+            # reported unavailable rather than truncated — a clipped PDF is
+            # corrupt.
+            - { name: CF_INGEST_BODY_MAX_BYTES, value: "67108864" }
+            # Body bytes a page accumulates before upsert. Bounds how much of a
+            # delivery is in memory at once *and* how often graph building runs,
+            # since one upsert is one cognify.
+            - { name: CF_INGEST_SINK_PAGE_BYTES, value: "8388608" }
+            - { name: CF_INGEST_MEMORY_BACKEND, value: "cognee" }
+            - { name: CF_INGEST_COGNEE_URL, value: "http://cognee:8000" }
+            - { name: CF_INGEST_COGNEE_EMAIL, value: "default_user@example.com" }
+            - { name: CF_INGEST_COGNEE_PASSWORD, value: "default_password" }
+            # Graph building is opt-in here, unlike the lane, because this path
+            # fetches objects *whole*: a 29.5 MiB PDF extracts to ~2,700 chunks
+            # and cognify over that much text is slow and bills real Bedrock
+            # tokens. Documents still land and are searchable by content.
+            - { name: CF_INGEST_COGNEE_COGNIFY, value: "0" }
+            # A large document takes Cognee minutes to accept even with cognify
+            # off, and the 120s default expires mid-write — which the receiver
+            # reports as a failed delivery and the sender then retries,
+            # repeating the work. This is our patience, not a Cognee setting.
+            - { name: CF_INGEST_COGNEE_TIMEOUT_S, value: "900" }
+          ports:
+            - { containerPort: 8093, name: http }
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8093 }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 100m, memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ingestion-webhook-sink
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: ingestion-webhook-sink }
+spec:
+  # ClusterIP only: nothing outside the stack should be able to POST here.
+  selector: { app.kubernetes.io/name: ingestion-webhook-sink }
+  ports:
+    - { port: 8093, targetPort: 8093 }

@@ -1,0 +1,35 @@
+[project]
+name = "cf-connector-aws-compute"
+version = "0.1.0"
+description = "AWS breadth connector (EC2 inventory + EventBridge rules/emit via STS-assumed IAM role) — Foundation cloud/infra lane, companion to aws-s3."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+dependencies = [
+    "cf-core",
+    "cf-sdk",
+    "pydantic>=2.7,<3",
+]
+
+[project.optional-dependencies]
+# boto3 is only needed for the real backend; unit tests inject a fake.
+aws = [
+    "boto3>=1.34",
+]
+test = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+]
+
+# Registered with the runtime worker's plugin loader; the runtime picks
+# this connector up via importlib.metadata.entry_points at boot.
+[project.entry-points."connector_framework.plugins"]
+aws-compute = "cf_connector_aws_compute:AwsComputeConnector"
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cf_connector_aws_compute"]

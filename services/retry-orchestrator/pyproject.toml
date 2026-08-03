@@ -1,0 +1,54 @@
+[project]
+name = "retry-orchestrator"
+version = "0.1.0"
+description = "Self-healing retry loop (A-P2): consumes cf.results.*, re-enqueues retryable_error runs with capped exponential backoff, and dead-letters on exhaustion."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+dependencies = [
+    "cf-core",
+    "cf-sdk",
+    "cf-http",
+    "cf-telemetry",
+    # We reuse the RunRequest / RunResult models, topic helpers, and the
+    # DLQ/request wire encoders from runtime-worker so this service speaks
+    # the exact same wire format the worker writes and the scheduler reads
+    # — no duplicated pydantic models, no drift.
+    "runtime-worker",
+    "fastapi>=0.111",
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.2",
+    # uvicorn + aiokafka are required by the service container. Declared as
+    # main deps (not extras) for the same reason as dlq-replay: uv 0.4.x
+    # does not traverse workspace-member extras from the root sync.
+    "uvicorn[standard]>=0.30",
+    "aiokafka>=0.11",
+]
+
+[project.optional-dependencies]
+# Durable side-store (A-P2): the dispatched-run cache that lets the
+# orchestrator recover a full RunRequest for re-enqueue. asyncpg for
+# Postgres in the local harness + prod; aiosqlite for tests/dev. These
+# are already present in the root `dev` extra so the shared image can
+# build the SQL store; the extra is declared here for standalone use.
+sql = [
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    "aiosqlite>=0.20",
+    "asyncpg>=0.29",
+]
+test = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    "aiosqlite>=0.20",
+]
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/retry_orchestrator"]

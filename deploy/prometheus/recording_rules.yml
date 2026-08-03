@@ -1,0 +1,217 @@
+# Recording rules for connector-framework SLIs.
+#
+# Each rule materialises a compact SLI series that the alerting rules and
+# dashboards can reference cheaply. Names follow the convention
+#
+#   sli:<slo>:<statistic>_<window>
+#
+# so it's obvious at a glance which SLO a series feeds and over what
+# window it is aggregated. Windows chosen so the multi-window
+# multi-burn-rate alerts in ``alerting_rules.yml`` share their inputs
+# with dashboards and don't recompute expensive quantiles at alert time.
+#
+# The four SLOs materialised here (from ``docs/planning/phased_implementation.md``
+# Phase 5):
+#
+#   1. control_plane_api_availability : 99.9 % non-5xx
+#   2. control_plane_api_latency      : p99 < 300 ms
+#   3. runtime_dispatch_overhead      : p99 < 50 ms
+#   4. run_success_rate               : >= 99.5 % (excluding 'external')
+
+groups:
+  # ------------------------------------------------------------------
+  # 1. Control-plane API availability
+  # ------------------------------------------------------------------
+  - name: cf_slo_control_plane_availability
+    interval: 30s
+    rules:
+      - record: sli:control_plane_api_availability:error_ratio_5m
+        expr: |
+          sum(rate(cf_http_requests_total{service="control-plane-api",status=~"5.."}[5m]))
+          /
+          sum(rate(cf_http_requests_total{service="control-plane-api"}[5m]))
+
+      - record: sli:control_plane_api_availability:error_ratio_30m
+        expr: |
+          sum(rate(cf_http_requests_total{service="control-plane-api",status=~"5.."}[30m]))
+          /
+          sum(rate(cf_http_requests_total{service="control-plane-api"}[30m]))
+
+      - record: sli:control_plane_api_availability:error_ratio_1h
+        expr: |
+          sum(rate(cf_http_requests_total{service="control-plane-api",status=~"5.."}[1h]))
+          /
+          sum(rate(cf_http_requests_total{service="control-plane-api"}[1h]))
+
+      - record: sli:control_plane_api_availability:error_ratio_6h
+        expr: |
+          sum(rate(cf_http_requests_total{service="control-plane-api",status=~"5.."}[6h]))
+          /
+          sum(rate(cf_http_requests_total{service="control-plane-api"}[6h]))
+
+      - record: sli:control_plane_api_availability:error_ratio_1d
+        expr: |
+          sum(rate(cf_http_requests_total{service="control-plane-api",status=~"5.."}[1d]))
+          /
+          sum(rate(cf_http_requests_total{service="control-plane-api"}[1d]))
+
+      - record: sli:control_plane_api_availability:error_ratio_3d
+        expr: |
+          sum(rate(cf_http_requests_total{service="control-plane-api",status=~"5.."}[3d]))
+          /
+          sum(rate(cf_http_requests_total{service="control-plane-api"}[3d]))
+
+  # ------------------------------------------------------------------
+  # 2. Control-plane API latency (p99)
+  # ------------------------------------------------------------------
+  - name: cf_slo_control_plane_latency
+    interval: 30s
+    rules:
+      - record: sli:control_plane_api_latency:p99_5m
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le) (
+              rate(cf_http_request_duration_seconds_bucket{service="control-plane-api"}[5m])
+            )
+          )
+
+      - record: sli:control_plane_api_latency:p99_1h
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le) (
+              rate(cf_http_request_duration_seconds_bucket{service="control-plane-api"}[1h])
+            )
+          )
+
+  # ------------------------------------------------------------------
+  # 3. Runtime dispatch overhead (p99)
+  # ------------------------------------------------------------------
+  - name: cf_slo_runtime_dispatch_overhead
+    interval: 30s
+    rules:
+      - record: sli:runtime_dispatch_overhead:p99_5m
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le) (rate(cf_dispatch_overhead_seconds_bucket[5m]))
+          )
+
+      - record: sli:runtime_dispatch_overhead:p99_1h
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le) (rate(cf_dispatch_overhead_seconds_bucket[1h]))
+          )
+
+  # ------------------------------------------------------------------
+  # 4. End-to-end run success rate
+  #
+  # We divide non-external failures by the non-external total so that
+  # rate-limits / target-system outages ('external') do not burn the
+  # platform's error budget.
+  # ------------------------------------------------------------------
+  - name: cf_slo_run_success
+    interval: 30s
+    rules:
+      - record: sli:run_success:error_ratio_5m
+        expr: |
+          sum(rate(cf_run_outcomes_total{outcome="error"}[5m]))
+          /
+          sum(rate(cf_run_outcomes_total{outcome!="external"}[5m]))
+
+      - record: sli:run_success:error_ratio_30m
+        expr: |
+          sum(rate(cf_run_outcomes_total{outcome="error"}[30m]))
+          /
+          sum(rate(cf_run_outcomes_total{outcome!="external"}[30m]))
+
+      - record: sli:run_success:error_ratio_1h
+        expr: |
+          sum(rate(cf_run_outcomes_total{outcome="error"}[1h]))
+          /
+          sum(rate(cf_run_outcomes_total{outcome!="external"}[1h]))
+
+      - record: sli:run_success:error_ratio_6h
+        expr: |
+          sum(rate(cf_run_outcomes_total{outcome="error"}[6h]))
+          /
+          sum(rate(cf_run_outcomes_total{outcome!="external"}[6h]))
+
+      - record: sli:run_success:error_ratio_1d
+        expr: |
+          sum(rate(cf_run_outcomes_total{outcome="error"}[1d]))
+          /
+          sum(rate(cf_run_outcomes_total{outcome!="external"}[1d]))
+
+      - record: sli:run_success:error_ratio_3d
+        expr: |
+          sum(rate(cf_run_outcomes_total{outcome="error"}[3d]))
+          /
+          sum(rate(cf_run_outcomes_total{outcome!="external"}[3d]))
+
+  # ------------------------------------------------------------------
+  # 5. Wave-graduation apply availability (SLO 99.9 %) -- Phase 15.
+  #
+  # Errors count only 5xx on the two write endpoints that decide a
+  # graduation record's fate. 4xx (409 on already-terminal transitions,
+  # 404 on unknown ids) is caller error and does not burn the budget.
+  # ------------------------------------------------------------------
+  - name: cf_slo_graduation_apply_availability
+    interval: 30s
+    rules:
+      - record: sli:graduation_apply_availability:error_ratio_5m
+        expr: |
+          sum(rate(cf_http_requests_total{service="control-plane-api",route=~"/v1/graduation/.*/(apply|reject)",status=~"5.."}[5m]))
+          /
+          sum(rate(cf_http_requests_total{service="control-plane-api",route=~"/v1/graduation/.*/(apply|reject)"}[5m]))
+
+      - record: sli:graduation_apply_availability:error_ratio_30m
+        expr: |
+          sum(rate(cf_http_requests_total{service="control-plane-api",route=~"/v1/graduation/.*/(apply|reject)",status=~"5.."}[30m]))
+          /
+          sum(rate(cf_http_requests_total{service="control-plane-api",route=~"/v1/graduation/.*/(apply|reject)"}[30m]))
+
+      - record: sli:graduation_apply_availability:error_ratio_1h
+        expr: |
+          sum(rate(cf_http_requests_total{service="control-plane-api",route=~"/v1/graduation/.*/(apply|reject)",status=~"5.."}[1h]))
+          /
+          sum(rate(cf_http_requests_total{service="control-plane-api",route=~"/v1/graduation/.*/(apply|reject)"}[1h]))
+
+      - record: sli:graduation_apply_availability:error_ratio_6h
+        expr: |
+          sum(rate(cf_http_requests_total{service="control-plane-api",route=~"/v1/graduation/.*/(apply|reject)",status=~"5.."}[6h]))
+          /
+          sum(rate(cf_http_requests_total{service="control-plane-api",route=~"/v1/graduation/.*/(apply|reject)"}[6h]))
+
+      - record: sli:graduation_apply_availability:error_ratio_1d
+        expr: |
+          sum(rate(cf_http_requests_total{service="control-plane-api",route=~"/v1/graduation/.*/(apply|reject)",status=~"5.."}[1d]))
+          /
+          sum(rate(cf_http_requests_total{service="control-plane-api",route=~"/v1/graduation/.*/(apply|reject)"}[1d]))
+
+      - record: sli:graduation_apply_availability:error_ratio_3d
+        expr: |
+          sum(rate(cf_http_requests_total{service="control-plane-api",route=~"/v1/graduation/.*/(apply|reject)",status=~"5.."}[3d]))
+          /
+          sum(rate(cf_http_requests_total{service="control-plane-api",route=~"/v1/graduation/.*/(apply|reject)"}[3d]))
+
+  # ------------------------------------------------------------------
+  # 6. Wheel-gate scorecard-missing pressure -- Phase 15.
+  #
+  # The wheel gate rejects publishes whose capability wave outruns the
+  # latest approved scorecard. A sustained non-zero rate here means
+  # operators are trying to skip the eval harness; the SRE ticket
+  # points them at the runbook.
+  # ------------------------------------------------------------------
+  - name: cf_slo_wheel_gate_pressure
+    interval: 30s
+    rules:
+      - record: sli:wheel_gate:scorecard_missing_rate_5m
+        expr: |
+          sum(rate(cf_wheel_gate_rejections_total{reason="scorecard_missing"}[5m]))
+
+      - record: sli:wheel_gate:scorecard_missing_rate_6h
+        expr: |
+          sum(rate(cf_wheel_gate_rejections_total{reason="scorecard_missing"}[6h]))

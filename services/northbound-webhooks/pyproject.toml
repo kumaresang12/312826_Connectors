@@ -1,0 +1,52 @@
+[project]
+name = "northbound-webhooks"
+version = "0.1.0"
+description = "Outbound HMAC-signed webhook delivery for tenant subscribers, with retries + DLQ."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+dependencies = [
+    "cf-core",
+    "cf-telemetry",
+    "cf-http",
+    # The delivery consumer subscribes to the same bus northbound-events
+    # publishes to, and reuses its envelope codec and dedup store rather
+    # than re-implementing either.
+    "northbound-events",
+    "fastapi>=0.111",
+    "httpx>=0.27",
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.2",
+    # uvicorn is required by the service container; moved out of
+    # [server] extra because uv 0.4.20 does not traverse workspace-
+    # member extras from the root sync.
+    "uvicorn[standard]>=0.30",
+]
+
+[project.optional-dependencies]
+# Durable subscription store (B.M2). asyncpg for Postgres in the local
+# harness + prod; aiosqlite for tests/dev. These are already present in
+# the root `dev` extra (see repo-root pyproject) so the shared image can
+# build the SQL store; the extra is declared here for standalone use.
+sql = [
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    "aiosqlite>=0.20",
+    "asyncpg>=0.29",
+]
+test = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "httpx>=0.27",
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    "aiosqlite>=0.20",
+]
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/northbound_webhooks"]

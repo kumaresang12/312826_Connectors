@@ -1,0 +1,92 @@
+# Vault, in file-storage mode rather than dev mode.
+#
+# Dev mode keeps the KV store in memory, so every restart wiped the secrets
+# while the connections in Postgres kept their `vault://` refs — runs then
+# failed with InvalidPath until someone re-seeded. bootstrap.sh initialises on
+# first boot, unseals on every boot, and mints the fixed `cf-dev-token` the
+# rest of the stack already passes.
+#
+# The unseal key is stashed on the volume by bootstrap.sh. That is only
+# acceptable because this is a local harness; a real deployment uses auto-unseal
+# or a human with the key.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: vault-data
+  namespace: connector-framework
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault
+  namespace: connector-framework
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: vault }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: vault }
+    spec:
+      securityContext:
+        # The image runs as the non-root `vault` user (uid 100, gid 1000) and
+        # bootstrap.sh has to write the unseal key into /vault/file. fsGroup
+        # makes the kubelet hand the volume to that group, so this does not
+        # depend on the provisioner happening to create world-writable dirs.
+        fsGroup: 1000
+      containers:
+        - name: vault
+          image: hashicorp/vault:1.16
+          # Same entrypoint override as compose: the bootstrap script owns
+          # init/unseal/token-mint and then execs the server in the foreground.
+          command: ["/bin/sh", "/vault/bootstrap/bootstrap.sh"]
+          ports:
+            - { containerPort: 8200, name: http }
+          securityContext:
+            capabilities:
+              # config.hcl already sets disable_mlock, so this is belt-and-braces
+              # parity with the compose cap_add rather than a requirement.
+              add: ["IPC_LOCK"]
+          volumeMounts:
+            - { name: config, mountPath: /vault/config }
+            - { name: bootstrap, mountPath: /vault/bootstrap }
+            - { name: data, mountPath: /vault/file }
+          readinessProbe:
+            # `vault status` exits non-zero while sealed, so a dependent that
+            # waits on Ready gets a Vault that can actually answer a read
+            # rather than one that is merely listening.
+            exec:
+              command:
+                - "sh"
+                - "-c"
+                - "VAULT_ADDR=http://127.0.0.1:8200 vault status >/dev/null 2>&1"
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+      volumes:
+        - name: config
+          configMap: { name: vault-config }
+        - name: bootstrap
+          configMap: { name: vault-bootstrap }
+        - name: data
+          persistentVolumeClaim: { claimName: vault-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vault
+  namespace: connector-framework
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: vault }
+  ports:
+    - { port: 8200, targetPort: 8200, nodePort: 30200 }

@@ -1,0 +1,62 @@
+# Alertmanager routing for connector-framework SLOs.
+#
+# Skeleton config: severities are the source of truth. Downstream
+# environments (staging, prod-us, prod-eu) override the receivers and
+# fill in real webhook URLs / paging integrations. Keeping the routing
+# tree in source lets us assert its shape from tests and audit
+# every change in git.
+
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: default
+  group_by: [alertname, slo]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # Page severity: fast-burn budget alerts and hard-threshold breaches.
+    - matchers:
+        - severity="page"
+      receiver: oncall-pager
+      group_wait: 15s
+      repeat_interval: 1h
+
+    # Ticket severity: slow-burn alerts (10% over 3d). These do not wake
+    # anyone up; they open a ticket for business-hours triage.
+    - matchers:
+        - severity="ticket"
+      receiver: ticket-queue
+      group_wait: 10m
+      repeat_interval: 24h
+
+inhibit_rules:
+  # If the fast-burn alert is already firing for an SLO, silence the
+  # medium/slow variants for the same SLO so responders are not paged
+  # three times for the same incident.
+  - source_matchers:
+      - severity="page"
+      - burn_rate="14.4"
+    target_matchers:
+      - severity=~"page|ticket"
+      - burn_rate=~"6|1"
+    equal: [slo]
+
+receivers:
+  # Environments override these. Leave them webhook-shaped so a lint
+  # pass over the file passes without secrets.
+  - name: default
+    webhook_configs:
+      - url: http://alert-sink.local/default
+        send_resolved: true
+
+  - name: oncall-pager
+    webhook_configs:
+      - url: http://alert-sink.local/pager
+        send_resolved: true
+
+  - name: ticket-queue
+    webhook_configs:
+      - url: http://alert-sink.local/tickets
+        send_resolved: true

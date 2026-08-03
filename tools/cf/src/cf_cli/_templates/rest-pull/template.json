@@ -1,0 +1,35 @@
+{
+  "name": "rest-pull",
+  "description": "Paginated REST pull connector (declarative, ADR-0004 shape).",
+  "variables": {
+    "connector_slug": {
+      "help": "kebab-case connector id, e.g. 'acme-crm'.",
+      "default": "my-rest-pull"
+    },
+    "connector_display_name": {
+      "help": "Human-facing display name.",
+      "default": "My REST Pull"
+    },
+    "connector_version": {
+      "help": "Semver of the initial release.",
+      "default": "0.1.0"
+    },
+    "package_module": {
+      "help": "Python module name (snake_case).",
+      "default": "cf_connector_my_rest_pull"
+    },
+    "package_class": {
+      "help": "PascalCase plugin class name (ends in 'Connector').",
+      "default": "MyRestPullConnector"
+    },
+    "vendor": {
+      "help": "Vendor string for the manifest.",
+      "default": "connector-framework"
+    },
+    "base_url": {
+      "help": "Default target base URL (users override at connection time).",
+      "default": "https://api.example.com"
+    }
+  },
+  "rewrite_paths": ["src/{{package_module}}"]
+}

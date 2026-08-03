@@ -1,0 +1,32 @@
+[project]
+name = "cf-connector-sharepoint"
+version = "0.1.0"
+description = "Microsoft SharePoint / Graph connector (delta-query document sync + site/item read tools via Entra client-credentials) — Batch document (P6) lane reference implementation."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+dependencies = [
+    "cf-core",
+    "cf-sdk",
+    "httpx>=0.27",
+    "pydantic>=2.7,<3",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+]
+
+# Registered with the runtime worker's plugin loader; the runtime picks
+# this connector up via importlib.metadata.entry_points at boot.
+[project.entry-points."connector_framework.plugins"]
+sharepoint = "cf_connector_sharepoint:SharePointConnector"
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cf_connector_sharepoint"]

@@ -1,0 +1,427 @@
+# The satellites the console gateway proxies to: scheduler, approvals, policy
+# plane, DLP, DLQ replay, inbound events, schema registry.
+#
+# Each is reachable from the host on its compose port so the existing curl
+# recipes in docs/ keep working, and in-cluster under the same name the
+# control plane's CF_CONTROL_*_URL already points at.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scheduler
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: scheduler }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: scheduler }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: scheduler }
+    spec:
+      initContainers:
+        - name: wait-for-kafka
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - "until /workspace/.venv/bin/python -c \"import socket; socket.create_connection(('kafka', 9092), 2)\" 2>/dev/null; do echo 'waiting for kafka'; sleep 2; done"
+      containers:
+        - name: scheduler
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m scheduler --port 8090"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            - { name: CF_SCHEDULER_HOST, value: "0.0.0.0" }
+            - { name: CF_SCHEDULER_PORT, value: "8090" }
+            - { name: CF_SCHEDULER_BUS_BACKEND, value: "kafka" }
+            - { name: CF_SCHEDULER_KAFKA_BOOTSTRAP_SERVERS, value: "kafka:9092" }
+          ports:
+            - { containerPort: 8090, name: http }
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8090 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: scheduler
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: scheduler }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: scheduler }
+  ports:
+    - { port: 8090, targetPort: 8090, nodePort: 30090 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: approvals
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: approvals }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: approvals }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: approvals }
+    spec:
+      initContainers:
+        - name: wait-for-postgres
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - "until /workspace/.venv/bin/python -c \"import socket; socket.create_connection(('postgres', 5432), 2)\" 2>/dev/null; do echo 'waiting for postgres'; sleep 2; done"
+        - name: migrate
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - "cd /workspace/services/approvals && exec /workspace/.venv/bin/alembic upgrade head"
+          env:
+            - name: CF_APPROVALS_DATABASE_URL
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: DATABASE_URL } }
+      containers:
+        - name: approvals
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m approvals --port 8085"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            - { name: CF_APPROVALS_HOST, value: "0.0.0.0" }
+            - { name: CF_APPROVALS_PORT, value: "8085" }
+            # Postgres-backed so the approver quorum and the who-approved-what
+            # audit trail survive a restart.
+            - name: CF_APPROVALS_DATABASE_URL
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: DATABASE_URL } }
+            # `dev` leaves POST /decision unauthenticated and credits whatever
+            # approver_subject the body claims, which is what the console's
+            # local flow relies on. NOT safe for a shared deployment: set
+            # `keycloak` (plus issuer/audience) so the approver comes from a
+            # verified token and the audit trail cannot be authored by the
+            # caller. The mode is reported by GET /v1/approvals/health, so it is
+            # never permissive unnoticed.
+            - { name: CF_APPROVALS_AUTH_MODE, value: "dev" }
+            - { name: CF_APPROVALS_KEYCLOAK_ISSUER, value: "" }
+            - { name: CF_APPROVALS_KEYCLOAK_AUDIENCE, value: "" }
+          ports:
+            - { containerPort: 8085, name: http }
+          readinessProbe:
+            httpGet: { path: /v1/approvals/health, port: 8085 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: approvals
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: approvals }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: approvals }
+  ports:
+    - { port: 8085, targetPort: 8085, nodePort: 30085 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: policy-plane
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: policy-plane }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: policy-plane }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: policy-plane }
+    spec:
+      containers:
+        - name: policy-plane
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m policy_plane --port 8086"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            - { name: CF_POLICY_HOST, value: "0.0.0.0" }
+            - { name: CF_POLICY_PORT, value: "8086" }
+          ports:
+            - { containerPort: 8086, name: http }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8086 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 50m, memory: 192Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: policy-plane
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: policy-plane }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: policy-plane }
+  ports:
+    - { port: 8086, targetPort: 8086, nodePort: 30086 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dlp
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: dlp }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: dlp }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: dlp }
+    spec:
+      containers:
+        - name: dlp
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m dlp --port 8087"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            - { name: CF_DLP_HOST, value: "0.0.0.0" }
+            - { name: CF_DLP_PORT, value: "8087" }
+          ports:
+            - { containerPort: 8087, name: http }
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8087 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dlp
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: dlp }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: dlp }
+  ports:
+    - { port: 8087, targetPort: 8087, nodePort: 30087 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dlq-replay
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: dlq-replay }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: dlq-replay }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: dlq-replay }
+    spec:
+      initContainers:
+        - name: wait-for-postgres
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - "until /workspace/.venv/bin/python -c \"import socket; socket.create_connection(('postgres', 5432), 2)\" 2>/dev/null; do echo 'waiting for postgres'; sleep 2; done"
+        - name: migrate
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - "cd /workspace/services/dlq-replay && exec /workspace/.venv/bin/alembic upgrade head"
+          env:
+            - name: CF_DLQ_DATABASE_URL
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: DATABASE_URL } }
+      containers:
+        - name: dlq-replay
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m dlq_replay --port 8088"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            - { name: CF_DLQ_HOST, value: "0.0.0.0" }
+            - { name: CF_DLQ_PORT, value: "8088" }
+            # Postgres-backed so dead-lettered records and their replay/discard
+            # state survive a restart and are retained for audit (no eviction).
+            - name: CF_DLQ_DATABASE_URL
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: DATABASE_URL } }
+          ports:
+            - { containerPort: 8088, name: http }
+          readinessProbe:
+            httpGet: { path: /v1/dlq/healthz, port: 8088 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dlq-replay
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: dlq-replay }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: dlq-replay }
+  ports:
+    - { port: 8088, targetPort: 8088, nodePort: 30088 }
+---
+# Inbound event intake. In production this drains an SQS queue in the client's
+# AWS account; locally CF_SOUTHBOUND_QUEUE_URL is deliberately left unset, so
+# the service falls back to an in-memory source and the lane is exercised
+# through POST /v1/inbound/replay — the identical dedup and publish path a
+# queued event would take.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: southbound-events
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: southbound-events }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: southbound-events }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: southbound-events }
+    spec:
+      initContainers:
+        - name: wait-for-postgres
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - "until /workspace/.venv/bin/python -c \"import socket; socket.create_connection(('postgres', 5432), 2)\" 2>/dev/null; do echo 'waiting for postgres'; sleep 2; done"
+        - name: migrate
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - "sh"
+            - "-c"
+            - "cd /workspace/services/southbound-events && exec /workspace/.venv/bin/alembic upgrade head"
+          env:
+            - name: CF_SOUTHBOUND_DATABASE_URL
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: DATABASE_URL } }
+      containers:
+        - name: southbound-events
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m southbound_events --port 8093"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            - { name: CF_SOUTHBOUND_EVENTS_HOST, value: "0.0.0.0" }
+            - { name: CF_SOUTHBOUND_EVENTS_PORT, value: "8093" }
+            # Attribution is not inferable from an inbound payload, so the
+            # service refuses to boot without these. One queue per connection,
+            # so they name a specific existing connection — which must be on a
+            # servicenow version that declares ingest_events (>= 0.3.0), or the
+            # events have nowhere to land.
+            - { name: CF_SOUTHBOUND_TENANT, value: "acme-eu" }
+            - { name: CF_SOUTHBOUND_CONNECTION_ID, value: "acme-servicenow-dev" }
+            # Postgres-backed dedup, so a redelivery after a restart is still
+            # recognised.
+            - name: CF_SOUTHBOUND_DATABASE_URL
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: DATABASE_URL } }
+            # Inbound events land on the same tenant topic as outbound ones.
+            - { name: CF_SOUTHBOUND_PUBLISH_BASE_URL, value: "http://northbound-events:8082" }
+          ports:
+            - { containerPort: 8093, name: http }
+          readinessProbe:
+            httpGet: { path: /v1/inbound/health, port: 8093 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: southbound-events
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: southbound-events }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: southbound-events }
+  ports:
+    - { port: 8093, targetPort: 8093, nodePort: 30093 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: schema-registry-proxy
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: schema-registry-proxy }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: schema-registry-proxy }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: schema-registry-proxy }
+    spec:
+      containers:
+        - name: schema-registry-proxy
+          image: cf/services:dev
+          imagePullPolicy: IfNotPresent
+          args: ["sh", "-c", "exec /workspace/.venv/bin/python -m schema_registry_proxy --port 8089"]
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: cf-shared, key: OTEL_EXPORTER_OTLP_ENDPOINT } }
+            - { name: CF_SCHEMA_HOST, value: "0.0.0.0" }
+            - { name: CF_SCHEMA_PORT, value: "8089" }
+          ports:
+            - { containerPort: 8089, name: http }
+          readinessProbe:
+            httpGet: { path: /v1/readyz, port: 8089 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 50m, memory: 192Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: schema-registry-proxy
+  namespace: connector-framework
+  labels: { app.kubernetes.io/name: schema-registry-proxy }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: schema-registry-proxy }
+  ports:
+    - { port: 8089, targetPort: 8089, nodePort: 30089 }

@@ -1,0 +1,124 @@
+"""{{package_class}} — generated rest-webhook skeleton.
+
+The webhook capability advertises WEBHOOK mode; the runtime hosts the
+inbound HTTP edge (see services/northbound-rest) and invokes ``execute``
+with a plan carrying the received payload. This skeleton simply echoes
+the payload back as one record.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
+
+from cf_core import (
+    Capability,
+    CapabilityMode,
+    Checkpoint,
+    ConfigField,
+    ConfigSchema,
+    ConnectionConfig,
+    ConnectorPackage,
+    ExecutionPlan,
+    HealthReport,
+    HealthStatus,
+    PlanPartition,
+)
+from cf_sdk import ConfigError, ConnectorPlugin, RunContext
+
+
+class {{package_class}}(ConnectorPlugin):
+    """Inbound webhook connector skeleton."""
+
+    async def spec(self) -> ConnectorPackage:
+        return ConnectorPackage(
+            name="{{connector_slug}}",
+            version="{{connector_version}}",
+            display_name="{{connector_display_name}}",
+            description="Inbound webhook connector generated from rest-webhook template.",
+            vendor="{{vendor}}",
+            config_schema=ConfigSchema(
+                fields=(
+                    ConfigField(
+                        name="path",
+                        type="string",
+                        required=True,
+                        default="/webhook",
+                        description="Inbound path the runtime should mount.",
+                    ),
+                    ConfigField(
+                        name="signing_secret",
+                        type="secret",
+                        required=True,
+                        description="HMAC secret used to verify inbound deliveries.",
+                        auth_profile="api_key",
+                    ),
+                )
+            ),
+            capabilities=(
+                Capability(
+                    name="ingest_webhook",
+                    display_name="Ingest webhook",
+                    description="Accepts a signed inbound webhook and yields the parsed body.",
+                    mode=CapabilityMode.WEBHOOK,
+                ),
+            ),
+            min_sdk_version="0.1.0",
+        )
+
+    async def validate(self, config: ConnectionConfig) -> None:
+        path = config.values.get("path")
+        if not isinstance(path, str) or not path.startswith("/"):
+            raise ConfigError("path must start with '/'")
+        if "signing_secret" not in config.secret_refs:
+            raise ConfigError("missing secret ref 'signing_secret'")
+
+    async def discover(self, config: ConnectionConfig) -> dict[str, Any]:
+        return {"webhook_path": config.values["path"]}
+
+    async def plan(
+        self,
+        config: ConnectionConfig,
+        capability: str,
+        input: dict[str, Any],
+    ) -> ExecutionPlan:
+        if capability != "ingest_webhook":
+            raise ConfigError(f"unknown capability {capability!r}")
+        return ExecutionPlan(
+            plan_id="{{connector_slug}}-webhook",
+            capability=capability,
+            partitions=(
+                PlanPartition(key="webhook/inbound", bounds={"body": input.get("body", {})}),
+            ),
+        )
+
+    async def execute(
+        self,
+        context: RunContext,
+        config: ConnectionConfig,
+        plan: ExecutionPlan,
+    ) -> AsyncIterator[dict[str, Any]]:
+        body = plan.partitions[0].bounds.get("body", {})
+        if isinstance(body, dict):
+            yield body
+
+    async def checkpoint(self, context: RunContext) -> Checkpoint:
+        return Checkpoint(
+            plan_id=context.attributes.get("plan_id", "{{connector_slug}}-webhook"),
+            partition_key=context.attributes.get("partition_key", "webhook/inbound"),
+            token="",
+            records_emitted=0,
+            created_at=datetime.now(UTC),
+            sequence=0,
+        )
+
+    async def health(self, config: ConnectionConfig) -> HealthReport:
+        try:
+            await self.validate(config)
+        except Exception as exc:  # pragma: no cover
+            return HealthReport(status=HealthStatus.UNHEALTHY, message=str(exc))
+        return HealthReport(status=HealthStatus.HEALTHY, message="config valid")
+
+
+__all__ = ["{{package_class}}"]

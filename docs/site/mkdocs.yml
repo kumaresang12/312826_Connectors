@@ -1,0 +1,46 @@
+# Site configuration for the connector-framework developer docs.
+#
+# Building the site requires `mkdocs` and the `mkdocs-material` theme.
+# Neither is a hard dependency of the workspace — CI installs them just
+# for the docs build. The structural test under
+# `docs/site/tests/test_site_structure.py` validates this file (and the
+# presence of the referenced pages) without needing mkdocs installed,
+# so a docs regression is caught on every PR.
+
+site_name: Connector Framework
+site_description: Enterprise connector framework — developer docs.
+site_url: https://connector-framework.example/
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - content.code.copy
+    - content.action.edit
+
+repo_url: https://example.com/connector-framework
+edit_uri: edit/main/docs/site/docs/
+
+docs_dir: docs
+
+nav:
+  - Home: index.md
+  - Connector authoring: connector-authoring.md
+  - CLI reference: cli-reference.md
+  - Template catalogue: template-catalogue.md
+  - Governance:
+    - Capability metadata: capability-metadata.md
+    - Wave graduation: wave-graduation.md
+    - JIT approval: jit-approval.md
+    - DLP & residency: dlp-residency.md
+  - Operations:
+    - Runbook index: runbooks-index.md
+
+markdown_extensions:
+  - admonition
+  - toc:
+      permalink: true
+  - pymdownx.superfences
+  - pymdownx.highlight

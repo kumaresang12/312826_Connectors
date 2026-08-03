@@ -1,0 +1,64 @@
+# Namespace + the two objects every workload pulls env from.
+#
+# `connector-framework` is not a new name: the KEDA ScaledObject this repo
+# already ships (deploy/keda/runtime-worker.scaledobject.yaml) targets that
+# namespace, so the autoscaler applies to this stack unchanged.
+#
+# Everything lives in ONE namespace on purpose. Cross-service addressing is
+# then a bare Service name — `http://kafka:9092`, `http://vault:8200` — which
+# is byte-identical to the compose service names, so every CF_* URL below is
+# copied verbatim from deploy/local/docker-compose.yaml rather than rewritten.
+# That is what keeps this port a transcription instead of a redesign.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: connector-framework
+  labels:
+    app.kubernetes.io/part-of: connector-framework
+---
+# The only env genuinely shared by every service. Per-service settings stay
+# inline on their Deployment: the CF_* prefix differs per service
+# (CF_CONTROL_, CF_NR_, CF_WEBHOOKS_…), so a big shared ConfigMap would be a
+# pile of keys that only one consumer reads.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cf-shared
+  namespace: connector-framework
+data:
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
+  # Every connector whose entry point is registered in the shared image.
+  # Three services need this exact list — the control plane's run-results
+  # consumer, the runtime worker's subscriptions, and the retry orchestrator's
+  # coverage — and under compose it is pasted into all three. One key here
+  # means adding a connector is a single edit that cannot drift between them.
+  CONNECTORS: "postgres-cdc,salesforce-orders,github,aws-s3,servicenow,sharepoint,confluence,entra-id,aws-compute,slack,microsoft-teams,email-smtp,monitoring-apm,mulesoft,tidal-scheduler,mft,aws-cost,jde,pki-acme,aws-workspaces,genesys,intune,sap,backup,mdm,mssql,oracle,rpa,software-dist,sap-pi,log-pipeline,terraform,network-controller,firewall,nac-swg"
+  # The one Postgres every service shares.
+  DATABASE_URL: "postgresql+asyncpg://cf:cf@postgres:5432/cf"
+---
+# Dev credentials, matching the local compose stack exactly. These are NOT
+# secret — they are the published dev values (docs/deployment/docker.md calls
+# the Vault token out as public). They live in a Secret so that swapping in
+# real ones for a shared cluster is an edit in one place rather than a hunt
+# through Deployments.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cf-secrets
+  namespace: connector-framework
+type: Opaque
+stringData:
+  # The fixed token vault/bootstrap.sh mints on first boot.
+  VAULT_TOKEN: "cf-dev-token"
+  # Confidential client secret for the console's server-side code exchange.
+  KEYCLOAK_CLIENT_SECRET: "cf-console-secret"
+  # Shared HMAC between the memory-sink sender (control-plane-api) and the
+  # receiver (ingestion-webhook-sink). Under compose both read one env var
+  # that defaults to empty, which makes the receiver refuse to boot; giving
+  # it a real default here is why the webhook lane works out of the box.
+  WEBHOOK_SINK_SECRET: "cf-local-webhook-secret"
+  # Platform-admin PAT for machine callers (seeder, ingestion worker, MCP
+  # bridge) when the control plane is in keycloak mode. Empty is valid: the
+  # control plane in this stack trusts headers, so calls go out unauthenticated
+  # exactly as they do under compose.
+  CONTROL_TOKEN: ""

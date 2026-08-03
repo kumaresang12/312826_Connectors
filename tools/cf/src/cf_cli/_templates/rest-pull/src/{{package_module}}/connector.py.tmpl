@@ -1,0 +1,133 @@
+"""{{package_class}} — generated rest-pull connector skeleton.
+
+Round 1 of Phase 6 keeps this minimal: the generated code implements the
+9-method contract, advertises one paginated capability, and returns an
+empty page. Real connectors replace ``_fetch_page`` with a real HTTP call.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
+
+from cf_core import (
+    Capability,
+    CapabilityMode,
+    CapabilityTrait,
+    Checkpoint,
+    ConfigField,
+    ConfigSchema,
+    ConnectionConfig,
+    ConnectorPackage,
+    ExecutionPlan,
+    HealthReport,
+    HealthStatus,
+    PlanPartition,
+)
+from cf_sdk import (
+    ConfigError,
+    ConnectorPlugin,
+    Page,
+    RunContext,
+    SupportsPagination,
+)
+
+
+class {{package_class}}(ConnectorPlugin, SupportsPagination):
+    """Paginated REST pull connector skeleton."""
+
+    async def spec(self) -> ConnectorPackage:
+        return ConnectorPackage(
+            name="{{connector_slug}}",
+            version="{{connector_version}}",
+            display_name="{{connector_display_name}}",
+            description="{{connector_display_name}} generated from the rest-pull template.",
+            vendor="{{vendor}}",
+            config_schema=ConfigSchema(
+                fields=(
+                    ConfigField(
+                        name="base_url",
+                        type="string",
+                        required=True,
+                        default="{{base_url}}",
+                        description="Target base URL, e.g. https://api.example.com.",
+                    ),
+                    ConfigField(
+                        name="token",
+                        type="secret",
+                        required=True,
+                        description="Bearer token secret_ref.",
+                        auth_profile="oauth2_client_credentials",
+                    ),
+                )
+            ),
+            capabilities=(
+                Capability(
+                    name="list_items",
+                    display_name="List items",
+                    description="Paginated fetch of items from the upstream API.",
+                    mode=CapabilityMode.BATCH,
+                    traits=frozenset({CapabilityTrait.PAGINATION}),
+                ),
+            ),
+            min_sdk_version="0.1.0",
+        )
+
+    async def validate(self, config: ConnectionConfig) -> None:
+        base = config.values.get("base_url")
+        if not isinstance(base, str) or not base.startswith("https://"):
+            raise ConfigError("base_url must be an https URL")
+        if "token" not in config.secret_refs:
+            raise ConfigError("missing secret ref 'token'")
+
+    async def discover(self, config: ConnectionConfig) -> dict[str, Any]:
+        return {"objects": [{"name": "Item", "capabilities": ["list_items"]}]}
+
+    async def plan(
+        self,
+        config: ConnectionConfig,
+        capability: str,
+        input: dict[str, Any],
+    ) -> ExecutionPlan:
+        if capability != "list_items":
+            raise ConfigError(f"unknown capability {capability!r}")
+        return ExecutionPlan(
+            plan_id="{{connector_slug}}-list",
+            capability=capability,
+            partitions=(PlanPartition(key="items/all", bounds={}),),
+        )
+
+    async def execute(
+        self,
+        context: RunContext,
+        config: ConnectionConfig,
+        plan: ExecutionPlan,
+    ) -> AsyncIterator[dict[str, Any]]:
+        async def fetch(cursor: str | None) -> Page[str]:
+            # TODO: replace with a real HTTP call. Returning an empty page
+            # keeps the skeleton runnable end-to-end from day one.
+            return Page(records=(), next_cursor=None)
+
+        async for record in SupportsPagination.paginate(fetch):
+            yield record
+
+    async def checkpoint(self, context: RunContext) -> Checkpoint:
+        return Checkpoint(
+            plan_id=context.attributes.get("plan_id", "{{connector_slug}}-list"),
+            partition_key=context.attributes.get("partition_key", "items/all"),
+            token="",
+            records_emitted=0,
+            created_at=datetime.now(UTC),
+            sequence=0,
+        )
+
+    async def health(self, config: ConnectionConfig) -> HealthReport:
+        try:
+            await self.validate(config)
+        except Exception as exc:  # pragma: no cover - trivial guard
+            return HealthReport(status=HealthStatus.UNHEALTHY, message=str(exc))
+        return HealthReport(status=HealthStatus.HEALTHY, message="config valid")
+
+
+__all__ = ["{{package_class}}"]

@@ -1,0 +1,152 @@
+// Connector runtime service — v1.
+//
+// This is the gRPC contract every runtime worker implements. It maps
+// directly to the 9-method ConnectorPlugin ABC from cf-sdk (ADR-0004);
+// the worker translates each RPC into a call on the loaded plugin.
+//
+// Backwards-compatibility rules for this file:
+//   - Never renumber a field. Never re-type a field. Never remove a
+//     field; deprecate it and stop reading it instead.
+//   - New fields go at the next free number and MUST be optional or
+//     have a sensible zero value.
+//   - Breaking changes go to a new package `connectors.runtime.v2`.
+
+syntax = "proto3";
+
+package connectors.runtime.v1;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+option py_generic_services = false;
+
+// ---------------------------------------------------------------------------
+// Service
+// ---------------------------------------------------------------------------
+
+service ConnectorRuntime {
+  // Unary execute. The v1 hot path; a streaming variant is planned for a
+  // follow-up but is intentionally out of scope for this proto.
+  rpc Execute(ExecuteRequest) returns (ExecuteResponse);
+
+  // Fast readiness probe. Must not touch the target system beyond what
+  // the plugin's health() method does.
+  rpc Health(HealthRequest) returns (HealthResponse);
+
+  // Return the static package manifest of the plugin loaded in this
+  // worker. Used by the control plane to reconcile drift.
+  rpc Describe(DescribeRequest) returns (DescribeResponse);
+}
+
+// ---------------------------------------------------------------------------
+// Envelope types
+// ---------------------------------------------------------------------------
+
+// RunContext travels with every Execute call. Payload fields (tenant,
+// trace, idempotency) are populated by the scheduler; the worker never
+// trusts client-supplied values here.
+message RunContext {
+  string run_id           = 1;
+  string tenant           = 2;
+  string trace_id         = 3;
+  string idempotency_key  = 4;
+
+  // Deadline as an absolute timestamp — clearer than a duration when
+  // the request crosses a queue.
+  google.protobuf.Timestamp deadline = 5;
+
+  // Attempt number, 1-based. The plugin uses this to distinguish first
+  // attempt from retries for observability, NOT for correctness.
+  uint32 attempt = 6;
+}
+
+// A serialised ExecutionPlan. Kept as a Struct so proto and Pydantic
+// don't have to be co-evolved for every plan-shape change; cf-core is
+// the canonical schema.
+message ExecutionPlan {
+  string plan_id     = 1;
+  string capability  = 2;
+  google.protobuf.Struct body = 3;
+}
+
+// A serialised ConnectionConfig with only the non-secret values inline.
+// Secrets are represented as vault:// URIs the worker resolves via
+// its own SPIFFE identity — the scheduler NEVER passes secret material
+// over the wire.
+message ConnectionConfig {
+  string connector          = 1;
+  string connector_version  = 2;
+  string tenant             = 3;
+
+  google.protobuf.Struct values     = 4;
+  map<string, string>     secret_refs = 5;  // field name -> vault:// URI
+}
+
+// ---------------------------------------------------------------------------
+// Execute
+// ---------------------------------------------------------------------------
+
+message ExecuteRequest {
+  RunContext       context = 1;
+  ConnectionConfig config  = 2;
+  ExecutionPlan    plan    = 3;
+}
+
+message Checkpoint {
+  string plan_id       = 1;
+  string partition_key = 2;
+  string token         = 3;
+  uint64 records_emitted = 4;
+  uint64 sequence      = 5;
+  google.protobuf.Timestamp created_at = 6;
+}
+
+message ExecuteResponse {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    SUCCEEDED          = 1;
+    FAILED             = 2;
+    RETRYABLE          = 3;
+  }
+  Status status              = 1;
+  uint64 records_emitted     = 2;
+  repeated Checkpoint checkpoints = 3;
+
+  // Populated on FAILED / RETRYABLE. `retryable` mirrors the error
+  // taxonomy in cf-sdk: transient network / 5xx / throttled -> true.
+  string error_message = 4;
+  bool   retryable     = 5;
+}
+
+// ---------------------------------------------------------------------------
+// Health
+// ---------------------------------------------------------------------------
+
+message HealthRequest {
+  ConnectionConfig config = 1;
+}
+
+message HealthResponse {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    HEALTHY            = 1;
+    DEGRADED           = 2;
+    UNHEALTHY          = 3;
+  }
+  Status status                 = 1;
+  string message                = 2;
+  double probe_latency_ms       = 3;
+  map<string, string> details   = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Describe
+// ---------------------------------------------------------------------------
+
+message DescribeRequest {}
+
+message DescribeResponse {
+  // Serialised ConnectorPackage as JSON; cf-core owns the schema.
+  string manifest_json = 1;
+  string sdk_version   = 2;
+}
