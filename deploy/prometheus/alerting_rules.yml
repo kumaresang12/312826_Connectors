@@ -1,0 +1,217 @@
+# Multi-window multi-burn-rate alerts for connector-framework SLOs.
+#
+# We follow the Google SRE Workbook recommendation: pair a short and a
+# long window at three burn rates so we page for fast burns, ticket for
+# slow burns, and avoid alert flapping. Windows and thresholds:
+#
+#   severity | burn rate | long / short | budget consumed in long
+#   ---------+-----------+--------------+-------------------------
+#   page     |   14.4    | 1h  / 5m     |          2 %
+#   page     |    6      | 6h  / 30m    |          5 %
+#   ticket   |    1      | 3d  / 6h     |         10 %
+#
+# For a 99.9 % SLO (budget = 0.1 %) the error-ratio thresholds are
+# 0.001 * burn = 0.0144, 0.006, 0.001. For a 99.5 % SLO (budget = 0.5 %)
+# they are 0.072, 0.03, 0.005. The tests in
+# ``tests/test_prometheus_rules.py`` re-derive these from the SLO
+# targets and fail if a rule diverges.
+
+groups:
+  # ------------------------------------------------------------------
+  # 1. Control-plane API availability (SLO 99.9 %)
+  # ------------------------------------------------------------------
+  - name: cf_slo_alerts_control_plane_availability
+    rules:
+      - alert: ControlPlaneAvailabilityBudgetBurnFast
+        expr: |
+          sli:control_plane_api_availability:error_ratio_1h > 0.0144
+          and
+          sli:control_plane_api_availability:error_ratio_5m > 0.0144
+        for: 2m
+        labels:
+          severity: page
+          slo: control_plane_api_availability
+          burn_rate: "14.4"
+        annotations:
+          summary: "Control-plane API burning 2% of the 30d error budget in 1h."
+          runbook: "docs/runbooks/control-plane-availability-fast-burn.md"
+
+      - alert: ControlPlaneAvailabilityBudgetBurnMedium
+        expr: |
+          sli:control_plane_api_availability:error_ratio_6h > 0.006
+          and
+          sli:control_plane_api_availability:error_ratio_30m > 0.006
+        for: 15m
+        labels:
+          severity: page
+          slo: control_plane_api_availability
+          burn_rate: "6"
+        annotations:
+          summary: "Control-plane API burning 5% of the 30d error budget in 6h."
+          runbook: "docs/runbooks/control-plane-availability-medium-burn.md"
+
+      - alert: ControlPlaneAvailabilityBudgetBurnSlow
+        expr: |
+          sli:control_plane_api_availability:error_ratio_3d > 0.001
+          and
+          sli:control_plane_api_availability:error_ratio_6h > 0.001
+        for: 1h
+        labels:
+          severity: ticket
+          slo: control_plane_api_availability
+          burn_rate: "1"
+        annotations:
+          summary: "Control-plane API burning 10% of the 30d error budget in 3d."
+          runbook: "docs/runbooks/control-plane-availability-slow-burn.md"
+
+  # ------------------------------------------------------------------
+  # 2. Control-plane API latency (SLO p99 < 300 ms)
+  # ------------------------------------------------------------------
+  - name: cf_slo_alerts_control_plane_latency
+    rules:
+      - alert: ControlPlaneLatencyHigh
+        expr: |
+          sli:control_plane_api_latency:p99_5m > 0.3
+          and
+          sli:control_plane_api_latency:p99_1h > 0.3
+        for: 10m
+        labels:
+          severity: page
+          slo: control_plane_api_latency
+        annotations:
+          summary: "Control-plane API p99 latency > 300ms for 10m."
+          runbook: "docs/runbooks/control-plane-latency.md"
+
+  # ------------------------------------------------------------------
+  # 3. Runtime dispatch overhead (SLO p99 < 50 ms)
+  # ------------------------------------------------------------------
+  - name: cf_slo_alerts_runtime_dispatch_overhead
+    rules:
+      - alert: RuntimeDispatchOverheadHigh
+        expr: |
+          sli:runtime_dispatch_overhead:p99_5m > 0.05
+          and
+          sli:runtime_dispatch_overhead:p99_1h > 0.05
+        for: 10m
+        labels:
+          severity: page
+          slo: runtime_dispatch_overhead
+        annotations:
+          summary: "Runtime dispatch p99 overhead > 50ms for 10m."
+          runbook: "docs/runbooks/runtime-dispatch-overhead.md"
+
+  # ------------------------------------------------------------------
+  # 4. Run success rate (SLO >= 99.5 %, excluding 'external' failures)
+  # ------------------------------------------------------------------
+  - name: cf_slo_alerts_run_success
+    rules:
+      - alert: RunSuccessBudgetBurnFast
+        expr: |
+          sli:run_success:error_ratio_1h > 0.072
+          and
+          sli:run_success:error_ratio_5m > 0.072
+        for: 2m
+        labels:
+          severity: page
+          slo: run_success_rate
+          burn_rate: "14.4"
+        annotations:
+          summary: "Run success burning 2% of the 30d error budget in 1h."
+          runbook: "docs/runbooks/run-success-fast-burn.md"
+
+      - alert: RunSuccessBudgetBurnMedium
+        expr: |
+          sli:run_success:error_ratio_6h > 0.03
+          and
+          sli:run_success:error_ratio_30m > 0.03
+        for: 15m
+        labels:
+          severity: page
+          slo: run_success_rate
+          burn_rate: "6"
+        annotations:
+          summary: "Run success burning 5% of the 30d error budget in 6h."
+          runbook: "docs/runbooks/run-success-medium-burn.md"
+
+      - alert: RunSuccessBudgetBurnSlow
+        expr: |
+          sli:run_success:error_ratio_3d > 0.005
+          and
+          sli:run_success:error_ratio_6h > 0.005
+        for: 1h
+        labels:
+          severity: ticket
+          slo: run_success_rate
+          burn_rate: "1"
+        annotations:
+          summary: "Run success burning 10% of the 30d error budget in 3d."
+          runbook: "docs/runbooks/run-success-slow-burn.md"
+
+  # ------------------------------------------------------------------
+  # 5. Graduation apply availability (SLO 99.9 %) -- Phase 15.
+  # ------------------------------------------------------------------
+  - name: cf_slo_alerts_graduation_apply_availability
+    rules:
+      - alert: GraduationApplyAvailabilityBudgetBurnFast
+        expr: |
+          sli:graduation_apply_availability:error_ratio_1h > 0.0144
+          and
+          sli:graduation_apply_availability:error_ratio_5m > 0.0144
+        for: 2m
+        labels:
+          severity: page
+          slo: graduation_apply_availability
+          burn_rate: "14.4"
+        annotations:
+          summary: "Graduation apply/reject burning 2% of the 30d error budget in 1h."
+          runbook: "docs/runbooks/graduation-apply-availability-fast-burn.md"
+
+      - alert: GraduationApplyAvailabilityBudgetBurnMedium
+        expr: |
+          sli:graduation_apply_availability:error_ratio_6h > 0.006
+          and
+          sli:graduation_apply_availability:error_ratio_30m > 0.006
+        for: 15m
+        labels:
+          severity: page
+          slo: graduation_apply_availability
+          burn_rate: "6"
+        annotations:
+          summary: "Graduation apply/reject burning 5% of the 30d error budget in 6h."
+          runbook: "docs/runbooks/graduation-apply-availability-medium-burn.md"
+
+      - alert: GraduationApplyAvailabilityBudgetBurnSlow
+        expr: |
+          sli:graduation_apply_availability:error_ratio_3d > 0.001
+          and
+          sli:graduation_apply_availability:error_ratio_6h > 0.001
+        for: 1h
+        labels:
+          severity: ticket
+          slo: graduation_apply_availability
+          burn_rate: "1"
+        annotations:
+          summary: "Graduation apply/reject burning 10% of the 30d error budget in 3d."
+          runbook: "docs/runbooks/graduation-apply-availability-slow-burn.md"
+
+  # ------------------------------------------------------------------
+  # 6. Wheel-gate scorecard-missing pressure -- Phase 15.
+  #
+  # Operators trying to skip the eval harness generate a steady
+  # scorecard_missing rejection rate. The alert is a slow-burn ticket
+  # (this is a governance smell, not a runtime outage).
+  # ------------------------------------------------------------------
+  - name: cf_slo_alerts_wheel_gate_pressure
+    rules:
+      - alert: WheelGateScorecardMissingElevated
+        expr: |
+          sli:wheel_gate:scorecard_missing_rate_6h > 0
+          and
+          sli:wheel_gate:scorecard_missing_rate_5m > 0
+        for: 6h
+        labels:
+          severity: ticket
+          slo: wheel_gate_pressure
+        annotations:
+          summary: "Wheel gate rejecting publishes for missing scorecards for 6h."
+          runbook: "docs/runbooks/wheel-gate-scorecard-missing.md"

@@ -1,0 +1,5 @@
+customer_id,name,email,country,created_at
+CUST-01,Ada Lovelace,ada@example.com,GB,2026-01-04T00:00:00Z
+CUST-02,Alan Turing,alan@example.com,GB,2026-02-11T00:00:00Z
+CUST-03,Grace Hopper,grace@example.com,US,2026-03-19T00:00:00Z
+CUST-04,Katherine Johnson,katherine@example.com,US,2026-04-27T00:00:00Z

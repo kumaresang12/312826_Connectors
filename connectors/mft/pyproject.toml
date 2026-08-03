@@ -1,0 +1,36 @@
+[project]
+name = "cf-connector-mft"
+version = "0.1.0"
+description = "Managed File Transfer (SFTP) connector (list_files/stat_file reads + put_file/move_file actions via injectable SFTP transport) — Wave 1 file-handling lane."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+# cf-core/cf-sdk for the contract types. paramiko is an optional extra used
+# only by the default transport; tests inject a fake and never import it.
+dependencies = [
+    "cf-core",
+    "cf-sdk",
+    "pydantic>=2.7,<3",
+]
+
+[project.optional-dependencies]
+sftp = [
+    "paramiko>=3.4",
+]
+test = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+]
+
+# Registered with the runtime worker's plugin loader; the runtime picks
+# this connector up via importlib.metadata.entry_points at boot.
+[project.entry-points."connector_framework.plugins"]
+mft = "cf_connector_mft:MftConnector"
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cf_connector_mft"]

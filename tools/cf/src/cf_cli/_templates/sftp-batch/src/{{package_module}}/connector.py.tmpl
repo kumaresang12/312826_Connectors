@@ -1,0 +1,117 @@
+"""{{package_class}} — generated sftp-batch skeleton.
+
+Advertises one BATCH capability that walks a remote directory. Real
+implementations open an ``asyncssh``/``paramiko`` client; this skeleton
+yields nothing so it stays runnable in the smoke test.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
+
+from cf_core import (
+    Capability,
+    CapabilityMode,
+    CapabilityTrait,
+    Checkpoint,
+    ConfigField,
+    ConfigSchema,
+    ConnectionConfig,
+    ConnectorPackage,
+    ExecutionPlan,
+    HealthReport,
+    HealthStatus,
+    PlanPartition,
+)
+from cf_sdk import ConfigError, ConnectorPlugin, RunContext, SupportsChunking
+
+
+class {{package_class}}(ConnectorPlugin, SupportsChunking):
+    """SFTP batch pull connector skeleton."""
+
+    async def spec(self) -> ConnectorPackage:
+        return ConnectorPackage(
+            name="{{connector_slug}}",
+            version="{{connector_version}}",
+            display_name="{{connector_display_name}}",
+            description="Generated from the sftp-batch template.",
+            vendor="{{vendor}}",
+            config_schema=ConfigSchema(
+                fields=(
+                    ConfigField(name="host",     type="string",  required=True, description="SFTP host."),
+                    ConfigField(name="port",     type="integer", required=False, default=22, description="SFTP port."),
+                    ConfigField(name="user",     type="string",  required=True, description="SFTP username."),
+                    ConfigField(name="remote_path", type="string", required=True, description="Absolute remote directory."),
+                    ConfigField(name="private_key", type="secret", required=True, description="Private key secret ref.", auth_profile="vault_dynamic"),
+                )
+            ),
+            capabilities=(
+                Capability(
+                    name="list_files",
+                    display_name="List remote files",
+                    description="Walk the remote path and yield one record per file.",
+                    mode=CapabilityMode.BATCH,
+                    traits=frozenset({CapabilityTrait.CHUNKING}),
+                ),
+            ),
+            min_sdk_version="0.1.0",
+        )
+
+    async def validate(self, config: ConnectionConfig) -> None:
+        for f in ("host", "user", "remote_path"):
+            if not isinstance(config.values.get(f), str) or not config.values[f]:
+                raise ConfigError(f"missing or empty config field {f!r}")
+        port = config.values.get("port", 22)
+        if not isinstance(port, int) or port <= 0 or port > 65535:
+            raise ConfigError("port must be an integer in (0, 65535]")
+        if "private_key" not in config.secret_refs:
+            raise ConfigError("missing secret ref 'private_key'")
+
+    async def discover(self, config: ConnectionConfig) -> dict[str, Any]:
+        return {"remote_path": config.values["remote_path"], "files": []}
+
+    async def plan(
+        self,
+        config: ConnectionConfig,
+        capability: str,
+        input: dict[str, Any],
+    ) -> ExecutionPlan:
+        if capability != "list_files":
+            raise ConfigError(f"unknown capability {capability!r}")
+        return ExecutionPlan(
+            plan_id="{{connector_slug}}-list",
+            capability=capability,
+            partitions=(PlanPartition(key="files/all", bounds={}),),
+        )
+
+    async def execute(
+        self,
+        context: RunContext,
+        config: ConnectionConfig,
+        plan: ExecutionPlan,
+    ) -> AsyncIterator[dict[str, Any]]:
+        # TODO: open SFTP client, walk remote_path, yield one dict per file.
+        if False:  # pragma: no cover
+            yield {}
+
+    async def checkpoint(self, context: RunContext) -> Checkpoint:
+        return Checkpoint(
+            plan_id=context.attributes.get("plan_id", "{{connector_slug}}-list"),
+            partition_key=context.attributes.get("partition_key", "files/all"),
+            token="",
+            records_emitted=0,
+            created_at=datetime.now(UTC),
+            sequence=0,
+        )
+
+    async def health(self, config: ConnectionConfig) -> HealthReport:
+        try:
+            await self.validate(config)
+        except Exception as exc:  # pragma: no cover
+            return HealthReport(status=HealthStatus.UNHEALTHY, message=str(exc))
+        return HealthReport(status=HealthStatus.HEALTHY, message="config valid")
+
+
+__all__ = ["{{package_class}}"]

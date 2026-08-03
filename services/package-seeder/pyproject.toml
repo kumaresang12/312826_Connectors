@@ -1,0 +1,51 @@
+[project]
+name = "package-seeder"
+version = "0.1.0"
+description = "One-shot init container that seeds a published connector package on stack boot (Phase 5.6.1)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+# The seeder is deliberately dependency-light: it drives an existing
+# HTTP surface (the control plane's `POST /v1/packages` + lifecycle
+# endpoints) with the manifest that the bundled connector's `spec()`
+# already returns. No wheel build, no signing — the local stack runs
+# `AllowAllVerifier` so the JSON dry-run path is enough to end in a
+# PUBLISHED version row.
+dependencies = [
+    "cf-core",
+    # Source of the manifest we publish. Imported for its `spec()`; no
+    # runtime execution paths from the connector are touched.
+    "cf-connector-salesforce-orders",
+    # postgres-cdc manifest source for the I1 demo seed (imported lazily
+    # behind the CF_SEED_POSTGRES_CDC gate). Same treatment as above.
+    "cf-connector-postgres-cdc",
+    # github manifest source (imported lazily behind the CF_SEED_GITHUB
+    # gate). Same treatment as above.
+    "cf-connector-github",
+    # s3 manifest source (imported lazily behind the CF_SEED_S3 gate).
+    # Same treatment as above.
+    "cf-connector-s3",
+    # servicenow + sharepoint manifest sources (imported lazily behind the
+    # CF_SEED_SERVICENOW / CF_SEED_SHAREPOINT gates). Same treatment.
+    "cf-connector-servicenow",
+    "cf-connector-sharepoint",
+    "httpx>=0.27",
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.2",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "httpx>=0.27",
+    "control-plane-api",
+]
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/package_seeder"]

@@ -1,0 +1,106 @@
+"""{{package_class}} — generated kafka-stream skeleton."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
+
+from cf_core import (
+    Capability,
+    CapabilityMode,
+    CapabilityTrait,
+    Checkpoint,
+    ConfigField,
+    ConfigSchema,
+    ConnectionConfig,
+    ConnectorPackage,
+    ExecutionPlan,
+    HealthReport,
+    HealthStatus,
+    PlanPartition,
+)
+from cf_sdk import ConfigError, ConnectorPlugin, RunContext, SupportsStreaming
+
+
+class {{package_class}}(ConnectorPlugin, SupportsStreaming):
+    """Kafka streaming connector skeleton."""
+
+    async def spec(self) -> ConnectorPackage:
+        return ConnectorPackage(
+            name="{{connector_slug}}",
+            version="{{connector_version}}",
+            display_name="{{connector_display_name}}",
+            description="Generated from the kafka-stream template.",
+            vendor="{{vendor}}",
+            config_schema=ConfigSchema(
+                fields=(
+                    ConfigField(name="brokers", type="string", required=True, description="Comma-separated bootstrap servers."),
+                    ConfigField(name="topic",   type="string", required=True, description="Topic to consume."),
+                    ConfigField(name="group_id", type="string", required=True, description="Consumer group id."),
+                    ConfigField(name="sasl_password", type="secret", required=False, description="Optional SASL password ref."),
+                )
+            ),
+            capabilities=(
+                Capability(
+                    name="consume_topic",
+                    display_name="Consume topic",
+                    description="Stream messages from a Kafka topic.",
+                    mode=CapabilityMode.STREAM,
+                    traits=frozenset({CapabilityTrait.STREAMING}),
+                ),
+            ),
+            min_sdk_version="0.1.0",
+        )
+
+    async def validate(self, config: ConnectionConfig) -> None:
+        for f in ("brokers", "topic", "group_id"):
+            if not isinstance(config.values.get(f), str) or not config.values[f]:
+                raise ConfigError(f"missing or empty config field {f!r}")
+
+    async def discover(self, config: ConnectionConfig) -> dict[str, Any]:
+        return {"topic": config.values["topic"]}
+
+    async def plan(
+        self,
+        config: ConnectionConfig,
+        capability: str,
+        input: dict[str, Any],
+    ) -> ExecutionPlan:
+        if capability != "consume_topic":
+            raise ConfigError(f"unknown capability {capability!r}")
+        return ExecutionPlan(
+            plan_id="{{connector_slug}}-consume",
+            capability=capability,
+            partitions=(PlanPartition(key=f"topic/{config.values['topic']}", bounds={}),),
+        )
+
+    async def execute(
+        self,
+        context: RunContext,
+        config: ConnectionConfig,
+        plan: ExecutionPlan,
+    ) -> AsyncIterator[dict[str, Any]]:
+        # TODO: attach an aiokafka consumer and yield one record per message.
+        if False:  # pragma: no cover
+            yield {}
+
+    async def checkpoint(self, context: RunContext) -> Checkpoint:
+        return Checkpoint(
+            plan_id=context.attributes.get("plan_id", "{{connector_slug}}-consume"),
+            partition_key=context.attributes.get("partition_key", "topic/unknown"),
+            token="",
+            records_emitted=0,
+            created_at=datetime.now(UTC),
+            sequence=0,
+        )
+
+    async def health(self, config: ConnectionConfig) -> HealthReport:
+        try:
+            await self.validate(config)
+        except Exception as exc:  # pragma: no cover
+            return HealthReport(status=HealthStatus.UNHEALTHY, message=str(exc))
+        return HealthReport(status=HealthStatus.HEALTHY, message="config valid")
+
+
+__all__ = ["{{package_class}}"]

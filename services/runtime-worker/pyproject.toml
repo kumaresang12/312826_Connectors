@@ -1,0 +1,61 @@
+[project]
+name = "runtime-worker"
+version = "0.1.0"
+description = "Runtime plane worker: loads connector plugins and drives them through the canonical contract."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+# Slice 2.3 keeps the runtime worker install-light: it depends only on
+# the SDK (which brings cf-core in transitively) plus pydantic-settings
+# for config. The Kafka backbone dep is gated behind the `[kafka]`
+# extra so unit tests using the in-memory bus don't need aiokafka.
+dependencies = [
+    "cf-bus",
+    "cf-core",
+    "cf-telemetry",
+    "cf-sdk",
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.3",
+    # uvicorn (healthz sidecar) + aiokafka + cf-bus[kafka] are needed
+    # inside the service container. Moved out of [server]/[kafka]
+    # extras because uv 0.4.20 does not traverse workspace-member
+    # extras from the root sync (see docs/planning/issues.md).
+    "uvicorn[standard]>=0.30",
+    "aiokafka>=0.11",
+    "cf-bus[kafka]",
+]
+
+[project.optional-dependencies]
+nats = [
+    "nats-py>=2.7",
+    "cf-bus[nats]",
+]
+# SQL-backed checkpoint store (Slice 2.5). The default backend is SQLite
+# via aiosqlite (matches control-plane-api's [sql] extra); production
+# picks [postgres] which swaps the driver for asyncpg.
+sql = [
+    "sqlalchemy[asyncio]>=2.0.30",
+    "aiosqlite>=0.20",
+]
+postgres = [
+    "sqlalchemy[asyncio]>=2.0.30",
+    "asyncpg>=0.29",
+]
+# HashiCorp Vault secret resolver (Slice 2.6). hvac is the official
+# Python client; we keep it optional so unit tests that use the fake
+# in-memory resolver don't pay for the dependency tree.
+vault = [
+    "hvac>=2.0",
+]
+test = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+]
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/runtime_worker"]

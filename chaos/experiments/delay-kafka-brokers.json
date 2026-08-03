@@ -1,0 +1,37 @@
+{
+  "version": "1.0.0",
+  "title": "runtime survives elevated Kafka broker latency",
+  "description": "Wrap the bus in a fixed-delay proxy, submit a batch of runs, and verify all runs are still eventually delivered in submission order.",
+  "tags": ["runtime", "kafka", "latency", "connector-framework"],
+  "configuration": {
+    "delay_seconds": {"type": "env", "key": "CHAOS_BUS_DELAY_SECONDS", "default": "0.1"}
+  },
+  "steady-state-hypothesis": {
+    "title": "delayed bus preserves ordering and completeness",
+    "probes": [
+      {
+        "type": "probe",
+        "name": "delay-tolerated",
+        "tolerance": true,
+        "provider": {
+          "type": "python",
+          "module": "chaos.harness",
+          "func": "probe_delayed_bus_completes"
+        }
+      }
+    ]
+  },
+  "method": [
+    {
+      "type": "action",
+      "name": "inject-bus-delay",
+      "provider": {
+        "type": "python",
+        "module": "chaos.actions.runtime",
+        "func": "wrap_with_bus_delay",
+        "arguments": {"delay_seconds": 0.1}
+      }
+    }
+  ],
+  "rollbacks": []
+}

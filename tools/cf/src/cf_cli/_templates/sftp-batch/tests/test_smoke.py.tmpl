@@ -1,0 +1,16 @@
+"""Smoke test for the generated {{connector_slug}} connector."""
+from __future__ import annotations
+
+import pytest
+from cf_sdk import ConnectorPlugin
+from {{package_module}} import {{package_class}}
+
+
+def test_is_a_connector_plugin() -> None:
+    assert isinstance({{package_class}}(), ConnectorPlugin)
+
+
+@pytest.mark.asyncio
+async def test_spec_declares_list_files() -> None:
+    pkg = await {{package_class}}().spec()
+    assert {c.name for c in pkg.capabilities} == {"list_files"}

@@ -1,0 +1,33 @@
+{
+  "version": "1.0.0",
+  "title": "runtime worker surfaces a clean terminal error when a Vault lease is revoked",
+  "description": "Swap the executor's secret resolver for one that raises, submit a run, and verify the result is a terminal_error (auth) with no partial writes.",
+  "tags": ["runtime", "secrets", "vault", "terminal-error", "connector-framework"],
+  "steady-state-hypothesis": {
+    "title": "revoked lease produces exactly one terminal_error",
+    "probes": [
+      {
+        "type": "probe",
+        "name": "terminal-error-observed",
+        "tolerance": true,
+        "provider": {
+          "type": "python",
+          "module": "chaos.harness",
+          "func": "probe_terminal_error_on_revoked_lease"
+        }
+      }
+    ]
+  },
+  "method": [
+    {
+      "type": "action",
+      "name": "revoke-vault-lease",
+      "provider": {
+        "type": "python",
+        "module": "chaos.actions.runtime",
+        "func": "revoke_vault_lease"
+      }
+    }
+  ],
+  "rollbacks": []
+}

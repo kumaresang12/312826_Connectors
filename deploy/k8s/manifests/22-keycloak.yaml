@@ -1,0 +1,95 @@
+# Keycloak — the identity provider, and the one service whose addressing is
+# genuinely awkward to port.
+#
+# KC_HOSTNAME pins every token's `iss` to http://localhost:8380/realms/cf. That
+# is a HOST url, and it has to be, because the browser is the one following the
+# login redirect. In-cluster services cannot reach localhost:8380, so they are
+# given an explicit CF_*_KEYCLOAK_JWKS_URI pointing at `keycloak:8080` and
+# validate the issuer *string* without fetching it. KC_HOSTNAME_BACKCHANNEL_DYNAMIC
+# is what allows that split.
+#
+# So this only works if the host really does reach Keycloak on 8380 — which is
+# why kind-cluster.yaml maps hostPort 8380 to the NodePort below. Change one and
+# every token in the stack stops validating.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: keycloak-data
+  namespace: connector-framework
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+  namespace: connector-framework
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: keycloak }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: keycloak }
+    spec:
+      securityContext:
+        # Keycloak runs as uid 1000 and needs to create its H2 database under
+        # /opt/keycloak/data.
+        fsGroup: 1000
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak:25.0
+          args: ["start-dev", "--import-realm", "--http-port=8080"]
+          env:
+            # Keycloak 25.x names; 26+ renamed these to KC_BOOTSTRAP_ADMIN_*.
+            # They only take effect against an empty database — see the volume.
+            - { name: KEYCLOAK_ADMIN, value: "admin" }
+            - { name: KEYCLOAK_ADMIN_PASSWORD, value: "admin" }
+            - { name: KC_HTTP_ENABLED, value: "true" }
+            - { name: KC_HEALTH_ENABLED, value: "true" }
+            - { name: KC_HOSTNAME, value: "http://localhost:8380" }
+            - { name: KC_HOSTNAME_BACKCHANNEL_DYNAMIC, value: "true" }
+          ports:
+            - { containerPort: 8080, name: http }
+          volumeMounts:
+            - name: data
+              mountPath: /opt/keycloak/data
+            - name: realm
+              # subPath places a single file inside the persisted data dir
+              # without shadowing the rest of it. `--import-realm` reads this
+              # on FIRST boot only, so once the volume exists your admin-console
+              # edits win over the file.
+              mountPath: /opt/keycloak/data/import/realm-cf.json
+              subPath: realm-cf.json
+              readOnly: true
+          readinessProbe:
+            # Keycloak 25 serves health on the management port (9000).
+            httpGet: { path: /health/ready, port: 9000 }
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 40
+          resources:
+            requests: { cpu: 200m, memory: 512Mi }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: keycloak-data }
+        - name: realm
+          configMap: { name: keycloak-realm }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak
+  namespace: connector-framework
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: keycloak }
+  ports:
+    # In-cluster on 8080 (what CF_*_KEYCLOAK_JWKS_URI points at), reachable
+    # from the host on 8380 (what `iss` claims) via the kind port mapping.
+    - { port: 8080, targetPort: 8080, nodePort: 30380 }

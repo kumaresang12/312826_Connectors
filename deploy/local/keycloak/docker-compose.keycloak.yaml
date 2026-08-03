@@ -1,0 +1,85 @@
+# Keycloak-mode override for the local harness.
+#
+# Layer this on top of the base compose to flip the auth-aware services
+# (control-plane-api, northbound-mcp, web-console) from permissive `dev`
+# mode into real Keycloak JWT verification. The base file still owns the
+# `keycloak` service itself (profile: keycloak, host port 8380).
+#
+#   docker compose -f deploy/local/docker-compose.yaml \
+#     -f deploy/local/keycloak/docker-compose.keycloak.yaml \
+#     up -d --build
+#
+# Issuer / JWKS split (the classic Keycloak-in-docker gotcha):
+#   * `iss` on every token is pinned to http://localhost:8380/realms/cf
+#     (KC_HOSTNAME in the base file), so a token minted through the host
+#     port validates identically inside and outside the cluster.
+#   * In-cluster services can't reach `localhost:8380`, so they fetch
+#     JWKS via the internal address with an explicit *_KEYCLOAK_JWKS_URI.
+#
+# NOTE: turning the whole stack keycloak-mode also means the internal
+# seeders (package-seeder, MCP control-plane bridge) must present a
+# bearer token — they don't today. For a self-contained proof that does
+# NOT require re-authing every satellite, prefer deploy/local/keycloak/e2e.sh,
+# which runs Keycloak + a keycloak-mode control-plane (in-memory) and
+# walks the isolation/RBAC/broker checks end to end.
+
+services:
+  control-plane-api:
+    environment:
+      CF_CONTROL_AUTH_MODE: "keycloak"
+      CF_CONTROL_KEYCLOAK_ISSUER: "http://localhost:8380/realms/cf"
+      # Backchannel JWKS via the in-cluster address (host can't be reached
+      # from inside the container). Derived-from-issuer would point at
+      # localhost:8380 and fail; this override makes it explicit.
+      CF_CONTROL_KEYCLOAK_JWKS_URI: "http://keycloak:8080/realms/cf/protocol/openid-connect/certs"
+      CF_CONTROL_KEYCLOAK_AUDIENCE: "cf-control"
+      CF_CONTROL_KEYCLOAK_TENANT_CLAIM: "cf_tenant"
+      # Phase 4 /v1/auth/token broker: exchange the console's auth code
+      # server-side. The confidential secret stays here, never in the SPA.
+      CF_CONTROL_KEYCLOAK_CLIENT_ID: "cf-console"
+      CF_CONTROL_KEYCLOAK_CLIENT_SECRET: "cf-console-secret"
+      CF_CONTROL_KEYCLOAK_TOKEN_ENDPOINT: "http://keycloak:8080/realms/cf/protocol/openid-connect/token"
+    depends_on:
+      keycloak:
+        condition: service_started
+
+  northbound-mcp:
+    environment:
+      CF_MCP_AUTH_MODE: "keycloak"
+      CF_MCP_KEYCLOAK_ISSUER: "http://localhost:8380/realms/cf"
+      CF_MCP_KEYCLOAK_JWKS_URI: "http://keycloak:8080/realms/cf/protocol/openid-connect/certs"
+      CF_MCP_KEYCLOAK_AUDIENCE: "cf-mcp"
+      CF_MCP_KEYCLOAK_TENANT_CLAIM: "cf_tenant"
+      # Local demo: the realm's tenant users authenticate with just
+      # ``openid profile email``; their tokens don't carry the per-tool
+      # ``mcp:call:<connector>__<cap>`` scopes. Relax the capability-scope
+      # gate so an authenticated tenant member sees and can call their
+      # tenant's whitelisted tools. The catalog whitelist (only seeded
+      # (tenant, connector, capability) tuples) and tenant isolation
+      # remain the exposure boundary. For production, keep this True and
+      # mint tokens carrying ``mcp:call:*`` (or per-capability scopes).
+      CF_MCP_REQUIRE_SCOPE_FOR_TOOLS_CALL: "0"
+      # The bridge dispatcher calls the (now Keycloak-guarded) control
+      # plane on /v1/connectors + /v1/runs. Header-trust is off in this
+      # mode, so present a platform PAT (same one the ingestion worker
+      # uses); x-cf-principal is still sent for the mcp.tool.invoked audit.
+      CF_MCP_CONTROL_TOKEN: "${CF_INGEST_CONTROL_TOKEN:-}"
+    depends_on:
+      keycloak:
+        condition: service_started
+
+  # The console needs its OIDC config baked at build time (Vite has no
+  # runtime env substitution). Rebuild with these args to activate the
+  # login initiator + tenant-lock; the browser talks to the public
+  # cf-console client at the host issuer URL.
+  web-console:
+    build:
+      args:
+        VITE_API_BASE_URL: "http://localhost:8080"
+        VITE_OIDC_AUTHORITY: "http://localhost:8380/realms/cf"
+        VITE_OIDC_CLIENT_ID: "cf-console"
+        VITE_OIDC_REDIRECT_URI: "http://localhost:8091/auth/callback"
+        VITE_OIDC_TENANT_CLAIM: "cf_tenant"
+    depends_on:
+      keycloak:
+        condition: service_started

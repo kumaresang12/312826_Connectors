@@ -1,0 +1,301 @@
+[project]
+name = "connector-framework"
+version = "0.0.0"
+description = "Enterprise connector framework (Phase 0 scaffold) — Python-only, four-plane architecture."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+# The workspace root is intentionally empty of runtime code.
+# All real packages live under libs/ and services/ and are declared as
+# workspace members below so `uv sync` installs them editable.
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "mypy>=1.10",
+    "ruff>=0.5",
+    # Phase 1.5: SQLAlchemy + Alembic backend is exercised by the test
+    # matrix, so the SQL extras must be in the default dev lock.
+    "sqlalchemy[asyncio]>=2.0.30",
+    "aiosqlite>=0.20",
+    "alembic>=1.13",
+    # M1 (memory_connector_integration.md): the local harness now boots
+    # the control plane against Postgres by default, so the shared
+    # service image (built via `uv sync --frozen --extra dev`) needs the
+    # asyncpg driver. It lives only under control-plane-api's [postgres]
+    # extra, and uv 0.4.x does not traverse workspace-member extras from
+    # the root sync (same reason sqlalchemy/aiosqlite/alembic are listed
+    # here explicitly), so it must be declared at the root.
+    "asyncpg>=0.29",
+    # Demo I1 (postgres-cdc real integration): the runtime-worker image
+    # must carry the connector's [postgres] driver and the worker's
+    # [vault] client so the reference CDC connector can consume a
+    # wal2json slot on the demo Postgres and resolve its password from
+    # the dev Vault. Same rationale as asyncpg above — uv 0.4.x does not
+    # traverse workspace-member extras from the root sync, so the
+    # underlying packages are declared here explicitly.
+    "psycopg[binary]>=3.2",
+    "hvac>=2.0",
+    # Workstream C (production_implementation.md §A-P1): the ingestion worker
+    # image runs `python -m ingestion` (Temporal adapter) and its `--check`
+    # healthcheck imports `ingestion.temporal_worker`, both of which need
+    # `temporalio`. It lives only under ingestion's [temporal] extra, and uv
+    # 0.4.x does not traverse workspace-member extras from the root sync (same
+    # rationale as asyncpg/hvac above), so it must be declared at the root.
+    "temporalio>=1.8,<2",
+    # Phase 1 slice: Schemathesis-driven contract tests against the live
+    # FastAPI OpenAPI schema.
+    "schemathesis>=3.36",
+    "hypothesis>=6.100",
+    # Phase 5.1: Prometheus rule tests parse the YAML files under
+    # deploy/prometheus/ to assert SLO invariants without needing an
+    # external promtool binary.
+    "pyyaml>=6.0",
+    # Workspace members must be pulled in explicitly so `uv sync --extra dev`
+    # always installs them editable, regardless of resolver state.
+    "cf-bus",
+    "cf-auth",
+    "cf-approvals",
+    "cf-authz",
+    "cf-core",
+    "cf-dlp",
+    "cf-eval",
+    "cf-http",
+    "cf-parse",
+    "cf-policy",
+    "cf-proto",
+    "cf-sdk",
+    "cf-client",
+    "cf-telemetry",
+    "prometheus-client>=0.20",   # exercised by cf-telemetry when installed
+    "control-plane-api",
+    "northbound-rest",
+    "northbound-events",
+    "northbound-webhooks",
+    # Inbound event intake (landscape row L2): drains the client's
+    # in-region queue, dedupes, republishes as EventEnvelope.
+    "southbound-events",
+    "runtime-worker",
+    "scheduler",
+    # Phase 5.5 additions: complete the promised surface. All four are
+    # workspace members so `uv sync --extra dev` installs them editable.
+    "schema-registry-proxy",
+    "dlq-replay",
+    "northbound-mcp",
+    # A-P2 (production_implementation.md §A-P2): self-healing retry loop.
+    # Consumes cf.results.*, re-enqueues retryable_error runs with capped
+    # exponential backoff, dead-letters on exhaustion.
+    "retry-orchestrator",
+    # Phase 5.6.1: one-shot init container that seeds a PUBLISHED
+    # package on stack boot so the console's create-connection
+    # wizard has something to pick.
+    "package-seeder",
+    "cf-connector-salesforce-orders",
+    "cf-connector-postgres-cdc",
+    "cf-connector-github",
+    "cf-connector-s3",
+    "cf-connector-servicenow",
+    "cf-connector-sharepoint",
+    "cf-connector-confluence",
+    "cf-connector-entra-id",
+    "cf-connector-aws-compute",
+    "cf-connector-slack",
+    "cf-connector-microsoft-teams",
+    "cf-connector-email-smtp",
+    "cf-connector-monitoring-apm",
+    "cf-connector-mulesoft",
+    "cf-connector-tidal-scheduler",
+    "cf-connector-mft",
+    "cf-connector-aws-cost",
+    "cf-connector-jde",
+    "cf-connector-pki-acme",
+    "cf-connector-aws-workspaces",
+    "cf-connector-genesys",
+    "cf-connector-intune",
+    "cf-connector-sap",
+    "cf-connector-backup",
+    "cf-connector-mdm",
+    "cf-connector-mssql",
+    "cf-connector-oracle",
+    "cf-connector-rpa",
+    "cf-connector-software-dist",
+    "cf-connector-sap-pi",
+    "cf-connector-log-pipeline",
+    "cf-connector-terraform",
+    "cf-connector-network-controller",
+    "cf-connector-firewall",
+    "cf-connector-nac-swg",
+    "cf-cli",
+    "policy-plane",
+    "approvals",
+    "dlp",
+    "ingestion",
+    "eval-harness",
+    ]
+
+[tool.uv.workspace]
+members = ["libs/*", "services/*", "connectors/*", "tools/cf"]
+
+[tool.uv.sources]
+cf-bus            = { workspace = true }
+cf-auth           = { workspace = true }
+cf-approvals      = { workspace = true }
+cf-authz          = { workspace = true }
+cf-core           = { workspace = true }
+cf-dlp            = { workspace = true }
+cf-eval           = { workspace = true }
+cf-http           = { workspace = true }
+cf-parse          = { workspace = true }
+cf-policy         = { workspace = true }
+cf-proto          = { workspace = true }
+cf-sdk            = { workspace = true }
+cf-client         = { workspace = true }
+cf-telemetry      = { workspace = true }
+control-plane-api = { workspace = true }
+northbound-rest    = { workspace = true }
+northbound-events  = { workspace = true }
+northbound-webhooks = { workspace = true }
+southbound-events  = { workspace = true }
+runtime-worker     = { workspace = true }
+scheduler         = { workspace = true }
+# Phase 5.5:
+schema-registry-proxy = { workspace = true }
+dlq-replay             = { workspace = true }
+northbound-mcp         = { workspace = true }
+retry-orchestrator     = { workspace = true }
+package-seeder         = { workspace = true }
+cf-connector-salesforce-orders = { workspace = true }
+cf-connector-postgres-cdc      = { workspace = true }
+cf-connector-github            = { workspace = true }
+cf-connector-s3                = { workspace = true }
+cf-connector-servicenow        = { workspace = true }
+cf-connector-sharepoint        = { workspace = true }
+cf-connector-confluence        = { workspace = true }
+cf-connector-entra-id          = { workspace = true }
+cf-connector-aws-compute       = { workspace = true }
+cf-connector-slack             = { workspace = true }
+cf-connector-microsoft-teams   = { workspace = true }
+cf-connector-email-smtp        = { workspace = true }
+cf-connector-monitoring-apm    = { workspace = true }
+cf-connector-mulesoft          = { workspace = true }
+cf-connector-tidal-scheduler   = { workspace = true }
+cf-connector-mft               = { workspace = true }
+cf-connector-aws-cost          = { workspace = true }
+cf-connector-jde               = { workspace = true }
+cf-connector-pki-acme          = { workspace = true }
+cf-connector-aws-workspaces    = { workspace = true }
+cf-connector-genesys           = { workspace = true }
+cf-connector-intune            = { workspace = true }
+cf-connector-sap               = { workspace = true }
+cf-connector-backup            = { workspace = true }
+cf-connector-mdm               = { workspace = true }
+cf-connector-mssql             = { workspace = true }
+cf-connector-oracle            = { workspace = true }
+cf-connector-rpa               = { workspace = true }
+cf-connector-software-dist     = { workspace = true }
+cf-connector-sap-pi            = { workspace = true }
+cf-connector-log-pipeline      = { workspace = true }
+cf-connector-terraform         = { workspace = true }
+cf-connector-network-controller = { workspace = true }
+cf-connector-firewall          = { workspace = true }
+cf-connector-nac-swg           = { workspace = true }
+cf-cli                         = { workspace = true }
+policy-plane                   = { workspace = true }
+approvals                       = { workspace = true }
+dlp                             = { workspace = true }
+ingestion                       = { workspace = true }
+eval-harness                    = { workspace = true }
+
+# ---------------------------------------------------------------------------
+# Tooling
+# ---------------------------------------------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["**/generated/**", "**/*_pb2*.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "PL", "RUF"]
+ignore = ["PLR0913"]  # allow wide constructors on dataclass-like models
+
+[tool.ruff.lint.per-file-ignores]
+# Test files freely use HTTP status codes and other well-known integers.
+"**/tests/**" = ["PLR2004", "PLC0415"]
+# `app.py` defers the SQLAlchemy import so the [sql] extra stays optional.
+# `create_app` is a wide composition root (repository, OPA, policy, quota,
+# graduation, ring roster, lineage, auth middleware, routers) whose
+# statement count is intrinsic to a single app factory.
+"services/control-plane-api/src/control_plane_api/app.py" = ["PLC0415", "PLR0915"]
+# `publish_connector.py` defers `import yaml` behind an ImportError guard
+# so the CI helper stays installable without PyYAML; the CLI main() also
+# has several early-return guards for missing files / bad args.
+"tools/publish_connector.py" = ["PLC0415", "PLR0911"]
+# `kafka.py` defers `aiokafka` imports so the [kafka] extra stays optional
+# — without them, importing the module (or the runtime-worker package)
+# would fail before ``KafkaSource``/``KafkaSink`` are even instantiated.
+"services/runtime-worker/src/runtime_worker/kafka.py" = ["PLC0415"]
+# `secrets.py` uses the same lazy-import pattern for hvac so the
+# [vault] extra stays optional.
+"services/runtime-worker/src/runtime_worker/secrets.py" = ["PLC0415"]
+# `extract.py` defers `pypdf`/`python-docx` imports: pypdf runs shutil.which at
+# import time, which the Temporal workflow sandbox forbids, and this module is
+# reachable from the workflow's import graph. The extraction runs in the
+# activity, so the lazy import keeps workflow validation deterministic.
+"services/ingestion/src/ingestion/extract.py" = ["PLC0415"]
+# retry-orchestrator (A-P2) mirrors the same optional-import guards:
+# `kafka.py` defers aiokafka, and `composition.py` defers the Kafka +
+# SQL adapters so the package imports without the [kafka]/[sql] extras.
+"services/retry-orchestrator/src/retry_orchestrator/kafka.py" = ["PLC0415"]
+"services/retry-orchestrator/src/retry_orchestrator/composition.py" = ["PLC0415"]
+# `worker.py` defers `httpx` inside the default transport so importing
+# the package stays cheap when a caller wires its own transport (which
+# is how every test does it).
+"services/northbound-webhooks/src/northbound_webhooks/worker.py" = ["PLC0415"]
+# `bus.py` defers `aiokafka` for the same reason runtime-worker's does:
+# the in-memory bus must stay importable without the broker client.
+# `results_bridge.py` defers it on the same grounds: the mapping half of
+# the module is pure and must be importable (and testable) with no broker.
+"services/northbound-events/src/northbound_events/bus.py" = ["PLC0415"]
+"services/northbound-events/src/northbound_events/results_bridge.py" = ["PLC0415"]
+# The webhook `create_app` defers the SQLAlchemy import to keep the
+# [sql] extra optional, and is a wide composition root (store, DLQ,
+# delivery consumer, five routers) — same shape and same exemption as
+# control-plane-api's app factory.
+"services/northbound-webhooks/src/northbound_webhooks/app.py" = ["PLC0415", "PLR0915"]
+# Phase 13: `html.py`, `text.py`, `chunker.py`, and `workflow.py` are
+# state-machine / greedy-pack algorithms whose branch and return
+# density is intrinsic; the same pattern the runtime worker's Kafka
+# adapter uses.
+"libs/cf-parse/src/cf_parse/html.py" = ["PLR0911", "PLR0912", "PLR0915", "PLR2004"]
+"libs/cf-parse/src/cf_parse/text.py" = ["PLR0911", "PLR0912", "PLR0915", "PLR2004"]
+"libs/cf-parse/src/cf_parse/chunker.py" = ["PLR0912", "PLR0915"]
+"services/ingestion/src/ingestion/workflow.py" = ["PLR0912", "PLR0913", "PLR0915"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+exclude = ["generated/", ".*_pb2.*\\.py$"]
+
+[[tool.mypy.overrides]]
+module = [
+    "aiokafka", "aiokafka.*", "hvac", "hvac.*", "nats", "nats.*",
+    "boto3", "boto3.*", "botocore", "botocore.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "libs", "services", "tools"]
+asyncio_mode = "auto"
+addopts = "-ra --strict-markers"
+markers = [
+    # Phase 5.6.5 compose-driven e2e. Opt-in via CF_E2E_COMPOSE=1; the
+    # test skips itself when the env var is unset or docker is not
+    # available, so tagging it does not affect the default matrix.
+    "e2e: end-to-end test that requires a running docker compose stack",
+]

@@ -1,0 +1,196 @@
+# Enterprise Memory backend: Cognee (docs/connectors/sink_webhook.md, option 2).
+#
+# Layered onto docker-compose.yaml by up.sh when CF_MEMORY_BACKEND=cognee
+# (the default). It does two things: run a Cognee server, and point the
+# ingestion worker's memory port at it.
+#
+# Swapping the backend tomorrow does not touch this file, the base compose
+# file, or the ingestion workflow — it is a sibling
+# `docker-compose.<name>.yaml` here plus a builder entry in
+# `ingestion.memory_backend._BUILDERS`. `CF_MEMORY_BACKEND=inmemory`
+# layers nothing at all and the worker keeps its built-in default.
+#
+# Cognee stores everything on two named volumes (embedded LanceDB for
+# vectors, Kuzu for the graph), so it needs no extra infrastructure and
+# its data survives `down` — only `down -v` wipes it.
+services:
+  cognee:
+    # Built, not pulled: the published image ships neither half of the
+    # `cognee[aws]` extra, and supplying AWS credentials at all requires both.
+    # See cognee.Dockerfile.
+    #
+    # `context` is relative to the FIRST compose file in the -f chain
+    # (deploy/local/docker-compose.yaml), not to this override — hence
+    # `memory` rather than `.`. That is why this file is only ever layered
+    # on top of the base compose file, which up.sh and down.sh guarantee.
+    build:
+      context: memory
+      dockerfile: cognee.Dockerfile
+    image: cf-local/cognee-bedrock:main
+    restart: unless-stopped
+    ports:
+      # Cognee's documented port, published so an operator can query the
+      # graph directly (http://localhost:8000/docs). Free in this stack —
+      # the platform's own services occupy 8080-8093.
+      - "8000:8000"
+    environment:
+      # Single-user mode. Tenant isolation is already done upstream: the
+      # adapter writes one Cognee dataset per (tenant, corpus) pair — see
+      # ingestion.cognee_memory.dataset_name — and the worker is the only
+      # writer. Set COGNEE_ACCESS_CONTROL=true to force real per-user
+      # auth, in which case the worker logs in with the credentials below.
+      ENABLE_BACKEND_ACCESS_CONTROL: "${COGNEE_ACCESS_CONTROL:-false}"
+      DEFAULT_USER_EMAIL: "${COGNEE_EMAIL:-default_user@example.com}"
+      DEFAULT_USER_PASSWORD: "${COGNEE_PASSWORD:-default_password}"
+      # Embedded stores on the mounted volumes (no Postgres/Neo4j needed).
+      VECTOR_DB_PROVIDER: "${COGNEE_VECTOR_DB_PROVIDER:-lancedb}"
+      GRAPH_DATABASE_PROVIDER: "${COGNEE_GRAPH_DB_PROVIDER:-kuzu}"
+      # Graph building (POST /api/v1/cognify) is the only stage that needs
+      # an LLM; it runs on AWS Bedrock. A credential-free boot is
+      # deliberately valid: POST /api/v1/add still stores every document,
+      # and the adapter logs the cognify failure instead of failing the
+      # ingest, so the S3 → Cognee flow stays observable without AWS access.
+      LLM_PROVIDER: "bedrock"
+      # Bedrock model id, carrying NO `bedrock/` prefix: cognee's Bedrock
+      # adapter passes custom_llm_provider="bedrock" to LiteLLM itself, so a
+      # prefix here would be sent as part of the model name.
+      #
+      # `us.` is the US geo inference profile — cross-region routing for the
+      # same model. Swap the prefix for your residency posture
+      # (`eu.`/`jp.`/`au.`, `global.` for maximum routing freedom), or use
+      # the bare `anthropic.claude-opus-4-7` to pin invocation in-region.
+      LLM_MODEL: "${BEDROCK_LLM_MODEL:-us.anthropic.claude-opus-4-7}"
+      # Kept for the non-Bedrock code paths that read it. It does NOT bound
+      # Bedrock requests: BedrockAdapter assigns max_completion_tokens to an
+      # attribute and never copies it into the request it builds, so the value
+      # is silently dropped and LiteLLM's own default applies. LLM_ARGS below
+      # is what actually reaches the model.
+      LLM_MAX_COMPLETION_TOKENS: "${BEDROCK_LLM_MAX_TOKENS:-32768}"
+      # Extra kwargs merged straight into the LiteLLM call
+      # (BedrockAdapter._create_bedrock_request merges self.llm_args), which
+      # makes this the only working way to raise Bedrock's output ceiling.
+      #
+      # It has to be raised. Graph extraction asks the model to return every
+      # entity and edge in a chunk as ONE structured tool call, so the budget
+      # scales with how dense the text is, not how long it is — and running out
+      # does not degrade gracefully. The response is cut mid-JSON, every
+      # instructor retry truncates identically, and the document fails with:
+      #   InstructorRetryException: The output is incomplete due to a
+      #   max_tokens length limit
+      # after which it is stored but missing from the graph — queryable by
+      # neither chunk nor graph search. An ordinary AWS billing document
+      # (~17 KB of line items) exhausts the default.
+      # One knob (BEDROCK_LLM_MAX_TOKENS) drives both so they cannot drift.
+      LLM_ARGS: '{"max_tokens": ${BEDROCK_LLM_MAX_TOKENS:-32768}}'
+      # How cognee asks for schema-conforming JSON. Its BedrockAdapter
+      # defaults to `json_schema_mode`, which LiteLLM renders as Bedrock's
+      # `outputConfig.format`; Claude rejects that field outright, so every
+      # cognify dies in retries with:
+      #   BedrockException - output_config.format: Extra inputs are not permitted
+      # `tool_call` instead declares the response model as a tool, which is
+      # Claude's native structured-output route on Bedrock. Verified against
+      # us.anthropic.claude-opus-4-7: json_schema_mode fails, tool_call and
+      # json_mode both succeed — tool_call preferred, since the schema is
+      # enforced by the API rather than requested in the prompt.
+      LLM_INSTRUCTOR_MODE: "${BEDROCK_INSTRUCTOR_MODE:-tool_call}"
+      # Bedrock is the one provider cognee exempts from requiring an API key
+      # (`_NO_API_KEY_PROVIDERS`). Three auth methods are tried in order:
+      # a Bedrock API key, then explicit AWS credentials, then a named
+      # profile — so setting this wins over the credentials below. Leave it
+      # empty to use IAM keys.
+      LLM_API_KEY: "${BEDROCK_API_KEY:-}"
+      AWS_ACCESS_KEY_ID: "${AWS_ACCESS_KEY_ID:-}"
+      AWS_SECRET_ACCESS_KEY: "${AWS_SECRET_ACCESS_KEY:-}"
+      # Mandatory with temporary credentials (an `ASIA…` key from `aws sso
+      # login` or `sts assume-role`). All three values expire together.
+      AWS_SESSION_TOKEN: "${AWS_SESSION_TOKEN:-}"
+      AWS_REGION: "${AWS_REGION:-us-east-1}"
+      # Both spellings on purpose. Cognee passes aws_region_name explicitly
+      # on the LLM path, but the embedding path hands the call straight to
+      # litellm.aembedding(), which resolves the region through boto3's own
+      # environment lookup.
+      AWS_REGION_NAME: "${AWS_REGION:-us-east-1}"
+      AWS_DEFAULT_REGION: "${AWS_REGION:-us-east-1}"
+      # Embeddings have to be configured too. Cognee falls back to OpenAI
+      # for whichever half is left unset, so a Bedrock LLM alone would still
+      # demand an OpenAI key; and the three EMBEDDING_* vars are validated
+      # as an all-or-nothing group.
+      #
+      # Titan Text Embeddings V2 lives on Bedrock alongside Claude and
+      # accepts the `dimensions` parameter cognee always sends when
+      # EMBEDDING_DIMENSIONS is set — Bedrock's Cohere embeddings reject it
+      # and would fail with UnsupportedParamsError.
+      EMBEDDING_PROVIDER: "bedrock"
+      # This one DOES need the LiteLLM prefix: the embedding engine forwards
+      # the model string unmodified, with no provider injection.
+      EMBEDDING_MODEL: "${BEDROCK_EMBEDDING_MODEL:-bedrock/amazon.titan-embed-text-v2:0}"
+      EMBEDDING_DIMENSIONS: "${BEDROCK_EMBEDDING_DIMENSIONS:-1024}"
+      # Skip the LLM/embedding preflight. It costs up to 30s of boot time and
+      # cannot succeed without AWS credentials, which are optional here.
+      # Set COGNEE_SKIP_CONNECTION_TEST=false once credentials are in place to
+      # have Bedrock reachability verified at boot rather than on first
+      # cognify — worth it when debugging credentials, since the preflight
+      # reports the failure directly instead of it surfacing inside a run.
+      COGNEE_SKIP_CONNECTION_TEST: "${COGNEE_SKIP_CONNECTION_TEST:-true}"
+    volumes:
+      - cognee_data:/app/cognee/.data_storage
+      - cognee_system:/app/cognee/.cognee_system
+    healthcheck:
+      # The image ships no curl/wget; python is guaranteed (it is the app).
+      test:
+        - CMD-SHELL
+        - python -c 'import urllib.request; urllib.request.urlopen("http://localhost:8000/health", timeout=3)'
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      # First boot initialises the embedded databases; be patient before
+      # counting failures.
+      start_period: 60s
+
+  ingestion-worker:
+    environment:
+      # Redirect the memory port. Everything upstream — parsing, chunking,
+      # DLP refusal, classification, citations, cursor checkpoints — is
+      # unchanged; only the terminal sink moves.
+      CF_INGEST_MEMORY_BACKEND: "cognee"
+      CF_INGEST_COGNEE_URL: "http://cognee:8000"
+      CF_INGEST_COGNEE_EMAIL: "${COGNEE_EMAIL:-default_user@example.com}"
+      CF_INGEST_COGNEE_PASSWORD: "${COGNEE_PASSWORD:-default_password}"
+      # Set to false to land documents in Cognee without paying for graph
+      # extraction; cognify them later in one call.
+      CF_INGEST_COGNEE_COGNIFY: "${CF_INGEST_COGNEE_COGNIFY:-true}"
+    depends_on:
+      # Merges with the base file's depends_on (temporal, control-plane-api,
+      # vault). Waiting for healthy means the first scheduled backfill does
+      # not race Cognee's database initialisation.
+      cognee:
+        condition: service_healthy
+
+  # The webhook receiver writes through the same port, so it follows the same
+  # backend. Inert unless the `webhook-sink` profile is enabled, which is why
+  # this can be unconditional here.
+  ingestion-webhook-sink:
+    environment:
+      CF_INGEST_MEMORY_BACKEND: "cognee"
+      CF_INGEST_COGNEE_URL: "http://cognee:8000"
+      CF_INGEST_COGNEE_EMAIL: "${COGNEE_EMAIL:-default_user@example.com}"
+      CF_INGEST_COGNEE_PASSWORD: "${COGNEE_PASSWORD:-default_password}"
+      # Graph building is opt-in here, unlike the lane, because this path
+      # fetches objects *whole*: the 29.5 MiB PDF in the reference bucket
+      # extracts to ~2,700 chunks, and cognify over that much text is slow and
+      # bills real Bedrock tokens. Documents still land and are searchable by
+      # content — only the graph is deferred. Set CF_INGEST_SINK_COGNIFY=1 when
+      # the graph is worth the run.
+      CF_INGEST_COGNEE_COGNIFY: "${CF_INGEST_SINK_COGNIFY:-0}"
+      # A large document takes Cognee minutes to accept even with cognify off,
+      # and the 120s default expires mid-write — which the receiver then reports
+      # as a failed delivery and the sender retries, repeating the work. This is
+      # our client's patience, not a Cognee setting.
+      CF_INGEST_COGNEE_TIMEOUT_S: "${CF_INGEST_SINK_COGNEE_TIMEOUT_S:-900}"
+    depends_on:
+      cognee:
+        condition: service_healthy
+
+volumes:
+  cognee_data:
+  cognee_system:

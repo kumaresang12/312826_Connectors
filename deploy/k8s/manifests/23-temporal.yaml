@@ -1,0 +1,60 @@
+# Temporal — the durable ingestion backbone.
+#
+# `server start-dev` is the single-binary dev server with a bundled Web UI. It
+# keeps its state in an embedded database that this manifest deliberately does
+# NOT persist, matching compose (which declares no volume for it). A lost
+# workflow history is acceptable locally; a production deployment points the
+# ingestion worker at a real Temporal cluster instead.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: temporal
+  namespace: connector-framework
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: temporal }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: temporal }
+    spec:
+      containers:
+        - name: temporal
+          image: temporalio/temporal:1.8.0
+          args:
+            - "server"
+            - "start-dev"
+            - "--ip"
+            - "0.0.0.0"
+            - "--namespace"
+            - "default"
+          ports:
+            - { containerPort: 7233, name: grpc }
+            - { containerPort: 8233, name: ui }
+          readinessProbe:
+            exec:
+              command:
+                - "temporal"
+                - "operator"
+                - "cluster"
+                - "health"
+                - "--address"
+                - "127.0.0.1:7233"
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 20
+          resources:
+            requests: { cpu: 100m, memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: temporal
+  namespace: connector-framework
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: temporal }
+  ports:
+    - { name: grpc, port: 7233, targetPort: 7233, nodePort: 30233 }
+    - { name: ui, port: 8233, targetPort: 8233, nodePort: 31233 }

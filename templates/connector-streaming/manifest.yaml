@@ -1,0 +1,15 @@
+family: streaming
+description: Starter repo for streaming connectors — Kafka-shaped topic consumers.
+templates:
+  - name: kafka-stream
+    mode: STREAM
+    trait: SupportsStreaming
+conformance:
+  smoke:
+    - spec_succeeds
+    - nine_methods_present
+    - wave_target_declared
+    - classification_declared
+    - blast_radius_declared
+    - gate_declared
+reference_implementation: null

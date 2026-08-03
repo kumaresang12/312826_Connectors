@@ -1,0 +1,115 @@
+"""{{package_class}} — generated db-cdc skeleton.
+
+Advertises the CDC trait and one STREAM capability. Real implementations
+open a logical-replication cursor (see connectors/postgres-cdc for the
+reference) and yield ``ChangeEvent`` records; this skeleton yields
+nothing so it's runnable from day one.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
+
+from cf_core import (
+    Capability,
+    CapabilityMode,
+    CapabilityTrait,
+    Checkpoint,
+    ConfigField,
+    ConfigSchema,
+    ConnectionConfig,
+    ConnectorPackage,
+    ExecutionPlan,
+    HealthReport,
+    HealthStatus,
+    PlanPartition,
+)
+from cf_sdk import ConfigError, ConnectorPlugin, RunContext, SupportsCDC
+
+
+class {{package_class}}(ConnectorPlugin, SupportsCDC):
+    """Database CDC connector skeleton."""
+
+    async def spec(self) -> ConnectorPackage:
+        return ConnectorPackage(
+            name="{{connector_slug}}",
+            version="{{connector_version}}",
+            display_name="{{connector_display_name}}",
+            description="Generated from the db-cdc template.",
+            vendor="{{vendor}}",
+            config_schema=ConfigSchema(
+                fields=(
+                    ConfigField(name="host",     type="string",  required=True, description="DB host."),
+                    ConfigField(name="database", type="string",  required=True, description="Logical database."),
+                    ConfigField(name="user",     type="string",  required=True, description="Replication user."),
+                    ConfigField(name="slot",     type="string",  required=True, description="Replication slot/consumer name."),
+                    ConfigField(name="password", type="secret",  required=True, description="Replication password ref.", auth_profile="vault_dynamic"),
+                )
+            ),
+            capabilities=(
+                Capability(
+                    name="stream_changes",
+                    display_name="Stream row-level changes",
+                    description="Emit one ChangeEvent per row-level change.",
+                    mode=CapabilityMode.STREAM,
+                    traits=frozenset({CapabilityTrait.CDC}),
+                ),
+            ),
+            min_sdk_version="0.1.0",
+        )
+
+    async def validate(self, config: ConnectionConfig) -> None:
+        for f in ("host", "database", "user", "slot"):
+            if not isinstance(config.values.get(f), str) or not config.values[f]:
+                raise ConfigError(f"missing or empty config field {f!r}")
+        if "password" not in config.secret_refs:
+            raise ConfigError("missing secret ref 'password'")
+
+    async def discover(self, config: ConnectionConfig) -> dict[str, Any]:
+        return {"slot": config.values["slot"], "cursor_kind": "opaque"}
+
+    async def plan(
+        self,
+        config: ConnectionConfig,
+        capability: str,
+        input: dict[str, Any],
+    ) -> ExecutionPlan:
+        if capability != "stream_changes":
+            raise ConfigError(f"unknown capability {capability!r}")
+        return ExecutionPlan(
+            plan_id="{{connector_slug}}-cdc",
+            capability=capability,
+            partitions=(PlanPartition(key=f"slot/{config.values['slot']}", bounds={}),),
+        )
+
+    async def execute(
+        self,
+        context: RunContext,
+        config: ConnectionConfig,
+        plan: ExecutionPlan,
+    ) -> AsyncIterator[dict[str, Any]]:
+        # TODO: open a replication cursor, iterate, and yield SupportsCDC.emit(event).
+        if False:  # pragma: no cover
+            yield {}
+
+    async def checkpoint(self, context: RunContext) -> Checkpoint:
+        return Checkpoint(
+            plan_id=context.attributes.get("plan_id", "{{connector_slug}}-cdc"),
+            partition_key=context.attributes.get("partition_key", "slot/unknown"),
+            token="",
+            records_emitted=0,
+            created_at=datetime.now(UTC),
+            sequence=0,
+        )
+
+    async def health(self, config: ConnectionConfig) -> HealthReport:
+        try:
+            await self.validate(config)
+        except Exception as exc:  # pragma: no cover
+            return HealthReport(status=HealthStatus.UNHEALTHY, message=str(exc))
+        return HealthReport(status=HealthStatus.HEALTHY, message="config valid")
+
+
+__all__ = ["{{package_class}}"]

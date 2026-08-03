@@ -1,0 +1,33 @@
+{
+    "cf": {
+        "residency": {
+            "pools": {
+                "eu-west-1": {
+                    "region": "eu-west-1",
+                    "country": "IE",
+                    "description": "Primary EU region -- pinned residency for GDPR-tagged workloads."
+                },
+                "eu-central-1": {
+                    "region": "eu-central-1",
+                    "country": "DE",
+                    "description": "Secondary EU region."
+                },
+                "us-east-1": {
+                    "region": "us-east-1",
+                    "country": "US",
+                    "description": "US region -- HIPAA-aligned tenants may pin here."
+                },
+                "cn-north-1": {
+                    "region": "cn-north-1",
+                    "country": "CN",
+                    "description": "PRC region. GxP / PRC-controlled data may not egress."
+                },
+                "ap-southeast-2": {
+                    "region": "ap-southeast-2",
+                    "country": "AU",
+                    "description": "APAC region."
+                }
+            }
+        }
+    }
+}

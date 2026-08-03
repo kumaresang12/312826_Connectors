@@ -1,0 +1,52 @@
+name: "Setup uv + Python"
+description: >-
+  Bootstrap a reproducible Python + `uv` environment for connector-framework
+  jobs. Pins uv, restores its cache, installs the requested Python version,
+  and (optionally) syncs the workspace with a chosen extra.
+
+  Kept as a composite action so every workflow in this repo (monorepo CI,
+  the reusable publish pipeline, and downstream caller workflows) uses the
+  exact same bootstrap sequence — one place to bump versions.
+
+inputs:
+  python-version:
+    description: "Python version to install (must match `requires-python`)."
+    required: false
+    default: "3.12"
+  uv-version:
+    description: "Pinned `uv` version. Set to `latest` to always pull the newest."
+    required: false
+    default: "0.5.11"
+  extra:
+    description: >-
+      Optional workspace extra to sync (e.g. `dev`). Empty string skips the
+      sync so callers that only need `uv` itself pay no install cost.
+    required: false
+    default: ""
+  working-directory:
+    description: "Directory to run `uv sync` in (defaults to the checkout root)."
+    required: false
+    default: "."
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install uv
+      uses: astral-sh/setup-uv@v3
+      with:
+        version: ${{ inputs.uv-version }}
+        enable-cache: true
+        cache-dependency-glob: |
+          uv.lock
+          **/pyproject.toml
+
+    - name: Install Python
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: uv python install ${{ inputs.python-version }}
+
+    - name: Sync workspace
+      if: ${{ inputs.extra != '' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: uv sync --extra ${{ inputs.extra }} --python ${{ inputs.python-version }}

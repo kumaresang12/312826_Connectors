@@ -1,0 +1,37 @@
+{
+  "version": "1.0.0",
+  "title": "runtime worker survives being killed mid-run",
+  "description": "Submit work, kill the worker, restart it, and verify no submitted request is lost (at-least-once).",
+  "tags": ["runtime", "worker", "at-least-once", "connector-framework"],
+  "configuration": {
+    "chaos_seed": {"type": "env", "key": "CHAOS_SEED", "default": "42"}
+  },
+  "steady-state-hypothesis": {
+    "title": "no submissions are dropped",
+    "probes": [
+      {
+        "type": "probe",
+        "name": "bus-integrity",
+        "tolerance": true,
+        "provider": {
+          "type": "python",
+          "module": "chaos.harness",
+          "func": "probe_bus_integrity"
+        }
+      }
+    ]
+  },
+  "method": [
+    {
+      "type": "action",
+      "name": "kill-worker-mid-run",
+      "provider": {
+        "type": "python",
+        "module": "chaos.actions.runtime",
+        "func": "kill_worker_mid_run",
+        "arguments": {"delay_seconds": 0.05}
+      }
+    }
+  ],
+  "rollbacks": []
+}

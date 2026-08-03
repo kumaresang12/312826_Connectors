@@ -1,0 +1,20 @@
+"""Smoke test for the generated {{connector_slug}} connector."""
+from __future__ import annotations
+
+import pytest
+from cf_sdk import ConnectorPlugin, SupportsCDC
+from {{package_module}} import {{package_class}}
+
+
+def test_is_a_connector_plugin() -> None:
+    c = {{package_class}}()
+    assert isinstance(c, ConnectorPlugin)
+    assert isinstance(c, SupportsCDC)
+
+
+@pytest.mark.asyncio
+async def test_spec_advertises_cdc() -> None:
+    pkg = await {{package_class}}().spec()
+    cap = next(iter(pkg.capabilities))
+    assert cap.name == "stream_changes"
+    assert any(t.value == "cdc" for t in cap.traits)

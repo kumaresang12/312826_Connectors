@@ -1,0 +1,4 @@
+{"order_id": "ORD-1001", "customer_id": "CUST-01", "sku": "WIDGET-A", "qty": 3, "amount": 59.97, "currency": "GBP", "placed_at": "2026-07-15T09:12:04Z", "status": "confirmed"}
+{"order_id": "ORD-1002", "customer_id": "CUST-02", "sku": "WIDGET-B", "qty": 1, "amount": 24.5, "currency": "GBP", "placed_at": "2026-07-15T10:41:22Z", "status": "confirmed"}
+{"order_id": "ORD-1003", "customer_id": "CUST-01", "sku": "GADGET-X", "qty": 2, "amount": 130.0, "currency": "GBP", "placed_at": "2026-07-15T14:03:55Z", "status": "shipped"}
+{"order_id": "ORD-1004", "customer_id": "CUST-03", "sku": "WIDGET-A", "qty": 5, "amount": 99.95, "currency": "GBP", "placed_at": "2026-07-15T18:27:10Z", "status": "confirmed"}

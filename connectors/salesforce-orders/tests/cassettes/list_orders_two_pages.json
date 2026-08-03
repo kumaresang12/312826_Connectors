@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "interactions": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://acme.my.salesforce.com/services/data/v60.0/query",
+        "params": {
+          "q": "SELECT Id, OrderNumber, LastModifiedDate FROM Order WHERE LastModifiedDate >= 2025-01-01T00:00:00Z ORDER BY LastModifiedDate ASC"
+        }
+      },
+      "response": {
+        "status_code": 200,
+        "body": {
+          "done": false,
+          "nextRecordsUrl": "/services/data/v60.0/query/01g...-2000",
+          "records": [
+            {"Id": "001A", "OrderNumber": "1000", "LastModifiedDate": "2025-01-02T00:00:00Z"},
+            {"Id": "001B", "OrderNumber": "1001", "LastModifiedDate": "2025-01-02T01:00:00Z"}
+          ]
+        },
+        "headers": {}
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://acme.my.salesforce.com/services/data/v60.0/query/01g...-2000",
+        "params": null
+      },
+      "response": {
+        "status_code": 200,
+        "body": {
+          "done": true,
+          "records": [
+            {"Id": "001C", "OrderNumber": "1002", "LastModifiedDate": "2025-01-02T02:00:00Z"}
+          ]
+        },
+        "headers": {}
+      }
+    }
+  ]
+}

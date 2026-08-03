@@ -1,0 +1,119 @@
+{
+    "annotations": {"list": []},
+    "editable": true,
+    "fiscalYearStartMonth": 0,
+    "graphTooltip": 0,
+    "id": null,
+    "links": [],
+    "liveNow": false,
+    "panels": [
+        {
+            "datasource": {"type": "prometheus", "uid": "$DS_PROMETHEUS"},
+            "description": "Total scans performed by the DLP service, broken out by resolved action. Redact/refuse rates above baseline indicate a policy tightening or a producer regression.",
+            "fieldConfig": {"defaults": {"unit": "ops"}},
+            "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+            "id": 1,
+            "targets": [
+                {
+                    "expr": "sum by (action) (rate(cf_dlp_scans_total[$__rate_interval]))",
+                    "legendFormat": "{{action}}",
+                    "refId": "A"
+                }
+            ],
+            "title": "DLP scans / second by action",
+            "type": "timeseries"
+        },
+        {
+            "datasource": {"type": "prometheus", "uid": "$DS_PROMETHEUS"},
+            "description": "DLP hits per data class per tenant. A tenant's PHI/GXP hit rate is a leading indicator that a source is misclassified.",
+            "fieldConfig": {"defaults": {"unit": "ops"}},
+            "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+            "id": 2,
+            "targets": [
+                {
+                    "expr": "sum by (tenant, data_class) (rate(cf_dlp_hits_total[$__rate_interval]))",
+                    "legendFormat": "{{tenant}} / {{data_class}}",
+                    "refId": "A"
+                }
+            ],
+            "title": "DLP hits / second by tenant + data class",
+            "type": "timeseries"
+        },
+        {
+            "datasource": {"type": "prometheus", "uid": "$DS_PROMETHEUS"},
+            "description": "Refusals are the strictest outcome. Non-zero rates on a production tenant mean a payload was blocked from leaving the platform.",
+            "fieldConfig": {"defaults": {"unit": "ops"}},
+            "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+            "id": 3,
+            "targets": [
+                {
+                    "expr": "sum by (tenant, profile) (rate(cf_dlp_refusals_total[$__rate_interval]))",
+                    "legendFormat": "{{tenant}} / {{profile}}",
+                    "refId": "A"
+                }
+            ],
+            "title": "DLP refusals / second",
+            "type": "timeseries"
+        },
+        {
+            "datasource": {"type": "prometheus", "uid": "$DS_PROMETHEUS"},
+            "description": "The current fraction of scans that are refused. A spike here should trigger a manual review of the tenant's DLP profile and the source's classification.",
+            "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}},
+            "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+            "id": 4,
+            "targets": [
+                {
+                    "expr": "sum by (tenant) (rate(cf_dlp_refusals_total[$__rate_interval])) / clamp_min(sum by (tenant) (rate(cf_dlp_scans_total[$__rate_interval])), 1)",
+                    "legendFormat": "{{tenant}}",
+                    "refId": "A"
+                }
+            ],
+            "title": "Refusal rate per tenant",
+            "type": "timeseries"
+        },
+        {
+            "datasource": {"type": "prometheus", "uid": "$DS_PROMETHEUS"},
+            "description": "Scheduler-side residency violations. Every non-zero increment is a run that was refused a compliant pool -- see the runtime worker's audit log for the request_id.",
+            "fieldConfig": {"defaults": {"unit": "ops"}},
+            "gridPos": {"h": 8, "w": 24, "x": 0, "y": 16},
+            "id": 5,
+            "targets": [
+                {
+                    "expr": "sum by (tenant, connector) (rate(cf_scheduler_residency_violations_total[$__rate_interval]))",
+                    "legendFormat": "{{tenant}} / {{connector}}",
+                    "refId": "A"
+                }
+            ],
+            "title": "Scheduler residency violations / second",
+            "type": "timeseries"
+        }
+    ],
+    "refresh": "30s",
+    "schemaVersion": 39,
+    "tags": ["cf", "dlp", "phase-12", "p-16"],
+    "templating": {
+        "list": [
+            {
+                "current": {"selected": false, "text": "Prometheus", "value": "prometheus"},
+                "hide": 0,
+                "includeAll": false,
+                "label": "Datasource",
+                "multi": false,
+                "name": "DS_PROMETHEUS",
+                "options": [],
+                "query": "prometheus",
+                "refresh": 1,
+                "regex": "",
+                "skipUrlSync": false,
+                "type": "datasource"
+            }
+        ]
+    },
+    "time": {"from": "now-6h", "to": "now"},
+    "timepicker": {},
+    "timezone": "",
+    "title": "CogniFlow / DLP & Residency (Phase 12, P-16)",
+    "uid": "cf-dlp",
+    "version": 1,
+    "weekStart": ""
+}

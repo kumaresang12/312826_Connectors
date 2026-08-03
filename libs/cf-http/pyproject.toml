@@ -1,0 +1,25 @@
+[project]
+name = "cf-http"
+version = "0.1.0"
+description = "Shared HTTP primitives for the connector framework services (RFC 7807 ProblemDetail, error handlers)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+# Only pydantic and starlette (both already pulled in by every FastAPI
+# service) are required at runtime. FastAPI itself is optional so this
+# package can be imported by a non-FastAPI shim too.
+dependencies = [
+    "pydantic>=2.7",
+    "starlette>=0.37",
+]
+
+[project.optional-dependencies]
+fastapi = ["fastapi>=0.111"]
+test = ["pytest>=8.2", "pytest-asyncio>=0.23", "httpx>=0.27", "fastapi>=0.111"]
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cf_http"]

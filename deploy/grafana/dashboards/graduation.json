@@ -1,0 +1,107 @@
+{
+    "annotations": {"list": []},
+    "editable": true,
+    "fiscalYearStartMonth": 0,
+    "graphTooltip": 0,
+    "id": null,
+    "links": [],
+    "liveNow": false,
+    "panels": [
+        {
+            "datasource": {"type": "prometheus", "uid": "$DS_PROMETHEUS"},
+            "description": "Terminal graduation decisions per second, split by state and target wave. A run of REJECTED with no matching APPROVED is a governance smell (harness output is failing the ladder).",
+            "fieldConfig": {"defaults": {"unit": "ops"}},
+            "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+            "id": 1,
+            "targets": [
+                {
+                    "expr": "sum by (state, wave) (rate(cf_graduation_state_total[$__rate_interval]))",
+                    "legendFormat": "{{state}} / {{wave}}",
+                    "refId": "A"
+                }
+            ],
+            "title": "Graduation decisions / sec by state + wave",
+            "type": "timeseries"
+        },
+        {
+            "datasource": {"type": "prometheus", "uid": "$DS_PROMETHEUS"},
+            "description": "p99 latency of the two write endpoints in the graduation state machine (POST /v1/graduation/{id}/apply and /reject). Persistent >300 ms latency correlates with the same fault that trips ControlPlaneLatencyHigh.",
+            "fieldConfig": {"defaults": {"unit": "s"}},
+            "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+            "id": 2,
+            "targets": [
+                {
+                    "expr": "histogram_quantile(0.99, sum by (le, outcome) (rate(cf_graduation_apply_latency_seconds_bucket[$__rate_interval])))",
+                    "legendFormat": "p99 / {{outcome}}",
+                    "refId": "A"
+                }
+            ],
+            "title": "Graduation apply/reject p99 latency",
+            "type": "timeseries"
+        },
+        {
+            "datasource": {"type": "prometheus", "uid": "$DS_PROMETHEUS"},
+            "description": "Error ratio for the graduation apply/reject write path. The three burn-rate alerts (fast/medium/slow) fire against this same series at 1h/6h/3d windows.",
+            "fieldConfig": {"defaults": {"unit": "percentunit"}},
+            "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+            "id": 3,
+            "targets": [
+                {
+                    "expr": "sli:graduation_apply_availability:error_ratio_5m",
+                    "legendFormat": "5m",
+                    "refId": "A"
+                },
+                {
+                    "expr": "sli:graduation_apply_availability:error_ratio_1h",
+                    "legendFormat": "1h",
+                    "refId": "B"
+                },
+                {
+                    "expr": "sli:graduation_apply_availability:error_ratio_6h",
+                    "legendFormat": "6h",
+                    "refId": "C"
+                }
+            ],
+            "title": "Graduation apply/reject error ratio",
+            "type": "timeseries"
+        },
+        {
+            "datasource": {"type": "prometheus", "uid": "$DS_PROMETHEUS"},
+            "description": "Wheel-publish rejections by reason. `scorecard_missing` is the interesting one (operators trying to publish without going through the eval harness); it feeds the WheelGateScorecardMissingElevated ticket alert.",
+            "fieldConfig": {"defaults": {"unit": "ops"}},
+            "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+            "id": 4,
+            "targets": [
+                {
+                    "expr": "sum by (reason) (rate(cf_wheel_gate_rejections_total[$__rate_interval]))",
+                    "legendFormat": "{{reason}}",
+                    "refId": "A"
+                }
+            ],
+            "title": "Wheel-gate rejections / sec by reason",
+            "type": "timeseries"
+        }
+    ],
+    "refresh": "30s",
+    "schemaVersion": 39,
+    "style": "dark",
+    "tags": ["cf", "graduation", "phase15"],
+    "templating": {
+        "list": [
+            {
+                "name": "DS_PROMETHEUS",
+                "type": "datasource",
+                "query": "prometheus",
+                "current": {"selected": false, "text": "Prometheus", "value": "Prometheus"},
+                "hide": 0
+            }
+        ]
+    },
+    "time": {"from": "now-6h", "to": "now"},
+    "timepicker": {},
+    "timezone": "",
+    "title": "Wave Graduation (Phase 15)",
+    "uid": "cf-graduation-phase15",
+    "version": 1,
+    "weekStart": ""
+}

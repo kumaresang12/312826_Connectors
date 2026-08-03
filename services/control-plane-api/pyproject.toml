@@ -1,0 +1,105 @@
+[project]
+name = "control-plane-api"
+version = "0.1.0"
+description = "Governance backbone for the connector framework: registry, RBAC, policy, secrets-refs."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+# Baseline deps only. Persistence backends live behind optional extras
+# below so the pure-Python `InMemoryRepository` used by tests and local
+# dev doesn't pull in SQLAlchemy / Alembic / DB drivers.
+dependencies = [
+    "cf-core",
+    "cf-telemetry",
+    "cf-http",
+    "cf-policy",
+    "cf-eval",
+    # Phase 1 auth: Keycloak OIDC / dev verifier reused from the shared
+    # library so the control plane speaks the same principal model as
+    # northbound-mcp (see docs/architecture/auth_pcid_like_flow.md). The [oidc] extra
+    # pulls python-jose so keycloak-mode JWT verification works in the
+    # built image (auth_mode=keycloak); dev mode never imports it.
+    "cf-auth[oidc]",
+    "fastapi>=0.111",
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.3",
+    "httpx>=0.27",              # OPA client + testing
+    "python-multipart>=0.0.9",  # wheel uploads (form data)
+    # Phase 5.2: the /v1/tenants/{id}/quota API delegates persistence to
+    # ``scheduler.QuotaRegistry`` so the scheduler and the control plane
+    # share one model of per-tenant quotas.
+    "scheduler",
+    # uvicorn is required by the service container; moved out of
+    # [server] extra because uv 0.4.20 does not traverse workspace-
+    # member extras from the root sync (see docs/planning/issues.md).
+    "uvicorn[standard]>=0.30",
+    # #1b: background consumer of cf.results.* so console-triggered runs
+    # flip pending -> succeeded/failed. Imported lazily and only started
+    # when CF_CONTROL_KAFKA_* is configured, but declared here so the
+    # service image carries the client.
+    "aiokafka>=0.11",
+    # Pipeline plane P3 (event trigger): reuse the event plane's Kafka bus
+    # and idempotent-consumer wrapper rather than re-deriving pattern
+    # subscription + dedup here. Same workspace-dependency precedent as
+    # ``scheduler`` above. See docs/connectors/pipelines.md §3.1.
+    "northbound-events",
+    # Pipeline plane P3 (schedule trigger): cron expression evaluation.
+    # Interval forms ("15m") are parsed in-house; cron ("*/5 * * * *")
+    # needs a real parser and no other lib in the repo provides one.
+    "croniter>=2.0",
+    # Pipeline plane P5 (governed steps): the *same* scanner and classifier
+    # the ingestion lane runs, called in-process. A pipeline's DLP verdict
+    # must match ingestion's or one lane would govern differently from the
+    # other — which is why these are the shared libraries and not a second
+    # implementation. See docs/connectors/pipelines.md §4.3.
+    "cf-dlp",
+    "cf-parse",
+]
+
+[project.optional-dependencies]
+# `yaml`: install PyYAML so `connector.yaml` inside an uploaded wheel can
+# use YAML syntax. Without it, the wheel-inspection parser accepts the
+# strict JSON subset only, which is what the reference build pipeline
+# and tests emit.
+yaml = [
+    "pyyaml>=6.0",
+]
+
+# Enable the SQLAlchemy repository. The default backend is SQLite via
+# `aiosqlite` (perfect for tests + single-node dev); production picks
+# the `[postgres]` extra which swaps the driver for `asyncpg`.
+#
+# Both extras share SQLAlchemy 2.x async and Alembic — pin the same
+# minima so mixing them in one env stays coherent.
+sql = [
+    "sqlalchemy[asyncio]>=2.0.30",
+    "aiosqlite>=0.20",
+    "alembic>=1.13",
+]
+postgres = [
+    "sqlalchemy[asyncio]>=2.0.30",
+    "asyncpg>=0.29",
+    "alembic>=1.13",
+]
+test = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "httpx>=0.27",
+]
+
+# Contract-test extra: Schemathesis drives the FastAPI app through its own
+# OpenAPI schema (property-based fuzzing + response-conformance checks).
+# Kept optional so the base install stays lean; the workspace `dev` extra
+# pulls it in so `uv sync --extra dev` installs it for CI + local runs.
+contract = [
+    "schemathesis>=3.36",
+    "hypothesis>=6.100",
+]
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/control_plane_api"]
