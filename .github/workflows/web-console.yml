@@ -1,0 +1,221 @@
+# =============================================================================
+# GitHub Actions Workflow for Integration Hub
+# =============================================================================
+# This workflow builds, tests, and deploys the Integration Hub application
+# to ECR and EKS.
+#
+# It uses reusable actions from the 312826_ci-cd repository for:
+# - AWS OIDC authentication
+# - Docker build and ECR push
+# - Kubernetes deployment
+#
+# Prerequisites:
+# 1. GitHub Environments must be configured (devops03, prod01, etc.)
+# 2. Environment variables: AWS_ACCOUNT_ID, AWS_REGION
+# 3. IAM role must allow this repository
+#
+# Deployment Flow:
+# 1. Run tests with coverage gate
+# 2. Build Docker image
+# 3. Push to ECR
+# 4. Deploy to EKS (on main branch or manual trigger)
+# =============================================================================
+name: Connectors Web Console Build and Deploy
+run-name: Connectors Web Console Build and Deploy
+on:
+  # Uncomment this section when you are ready for a full automated build+deploy
+  push:
+  #  branches:
+  #     - main
+  #     - dev
+  #   paths:
+  #     - 'packages/canvas/web/**'
+  #     - 'packages/canvas/library/**'
+  #     - '!**.md'
+  #     - '!docs/**'
+  #   tags:
+  #     - 'v*'
+
+  # pull_request:
+  #   branches:
+  #     - dev
+  #   paths:
+  #     - 'packages/canvas/web/**'
+  #     - 'packages/canvas/library/**'
+  #     - '!**.md'
+  #     - '!docs/**'
+
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment for deployment"
+        required: true
+        type: choice
+        options:
+          - devops11
+          - devops15
+          - dev01
+          - demo01
+          - uat01
+          - perf01
+        default: "demo01"
+
+      deploy:
+        description: "Deploy to Kubernetes after build"
+        required: false
+        type: boolean
+        default: false
+
+      dry-run:
+        description: "Dry-run deployment (preview only)"
+        required: false
+        type: boolean
+        default: false
+
+# =============================================================================
+# Required Permissions for GITHUB_TOKEN
+# =============================================================================
+permissions:
+  contents: write
+  id-token: write
+  actions: read
+
+jobs:
+  # ============================================
+  # JOB: BUILD AND DEPLOY (Reusable Workflow)
+  # ============================================
+  # This job invokes the centralized app-build-deploy reusable workflow
+  # from the Infrastructure repository. The workflow handles:
+  #   1. Python test & lint
+  #   2. Docker image build & push to ECR
+  #   3. Kubernetes deployment (optional)
+  # ============================================
+  build-and-deploy:
+    name: Build & Deploy
+    uses: Accenture-NEU/312826_ci-cd/.github/workflows/py-k8s-build-deploy.yml@dev
+    with:
+      # Working directory where the application source code is located
+      # Prefixed automatically to dockerfile, docker-context, and k8s-manifests-path
+      working-directory: "."
+
+      # ─────────────────────────────────────────────────────────────────────────
+      # ENVIRONMENT CONFIGURATION
+      # ─────────────────────────────────────────────────────────────────────────
+      # Target environment (devops11, devops15, dev01, etc.)
+      # This determines which GitHub Environment secrets/variables are used
+      # and which AWS account/region the deployment targets
+      # Needs to be defined in the calling workflow repository and contain properties AWS_ACCOUNT_ID and AWS_REGION
+      # This is a temporal workaround that will not be needed in the future
+      environment: "devops11"
+      #environment: "demo01"
+
+      skip-tests: true
+      # ─────────────────────────────────────────────────────────────────────────
+      # TEST & LINT CONFIGURATION
+      # ─────────────────────────────────────────────────────────────────────────
+      # Python version for running tests and linting
+      python-version: "3.11"
+
+      # Dependency installation method:
+      #   - 'requirements': Install from requirements.txt (default)
+      #   - 'editable': Install package in editable mode (pip install -e .)
+      #   - 'pep517': Build and install using PEP 517 (pip install .)
+      # Using 'editable' since this project has a pyproject.toml
+      install-method: editable
+
+      # Path to requirements file (used when install-method is 'requirements')
+      # Still specified for any additional dependencies not in pyproject.toml
+      requirements-file: requirements.txt
+
+      # Directories to lint with flake8/black/isort (space-separated)
+      # This project uses 'src' for source code and 'tests' for test files
+      lint-paths: "src tests"
+
+      # Minimum code coverage percentage required for the build to pass
+      # Tests will fail if coverage drops below this threshold
+      coverage-threshold: "0"
+
+      # ─────────────────────────────────────────────────────────────────────────
+      # ECR / DOCKER BUILD CONFIGURATION
+      # ─────────────────────────────────────────────────────────────────────────
+      # ECR repository name (without the full URI), containing namespace if applicable
+      # The full URI is constructed as: <account>.dkr.ecr.<region>.amazonaws.com/<namespace><repo>
+      ecr-repository: "reinvention-ai/connectors-web-console"
+
+      # Path to the Dockerfile relative to the repository root
+      dockerfile: Dockerfile
+
+      # Docker build context directory (. = repository root)
+      docker-context: "web-console"
+
+      # Primary image tag - using git commit SHA for traceability
+      # This ensures every build has a unique, immutable tag
+      # A comprehensive tagging strategy is needed for proper versioning and rollback capabilities
+      image-tag: ${{ github.sha }}
+
+      # ─────────────────────────────────────────────────────────────────────────
+      # KUBERNETES DEPLOYMENT CONFIGURATION
+      # ─────────────────────────────────────────────────────────────────────────
+      # Whether to deploy to Kubernetes after successful build
+      # Controlled via workflow_dispatch input
+      #deploy: true
+      deploy: true
+
+      # Kubernetes namespace where the application will be deployed
+      # The namespace could already exist in the cluster, if not include a manifest to create it in the k8s-manifests-path
+      k8s-namespace: "connector-framework"
+
+      # Path to Kubernetes manifests (relative to repository root)
+      # Contains deployment.yaml, service.yaml, ingress.yaml, etc.
+      k8s-manifests-path: "deploy/k8s/manifests/web-console"
+
+      # Name of the Kubernetes Deployment resource to update
+      # Used to verify rollout status after deployment
+      k8s-deployment-name: web-console
+      # Placeholder string in manifests to replace with the full ECR image URI
+      # The workflow will replace 'ih-agents' with the actual
+      # ECR URI like: 123456789.dkr.ecr.us-east-1.amazonaws.com/reinvention-ai/ih-agents:abc123
+      image-placeholder: reinvention-ai/connectors-web-console:latest
+
+      # Whether to use kustomize for manifest generation
+      # When true, runs 'kustomize build' on the manifests path
+      # This allows using overlays for environment-specific configuration
+      use-kustomize: true
+
+      # ─────────────────────────────────────────────────────────────────────────
+      # SSM PARAMETER SUBSTITUTION
+      # ─────────────────────────────────────────────────────────────────────────
+      # SSM parameters to read from AWS Parameter Store and substitute in K8s manifests.
+      #
+      # How it works:
+      #   1. The workflow reads each parameter from SSM using the path: /{environment}{ssm_path}
+      #      For example, with environment=devops11 and path=/riai/keycloak/external_url,
+      #      it reads from: /riai/keycloak/external_url
+      #   2. The value is exported as an environment variable (e.g., KEYCLOAK_URL)
+      #   3. All YAML files in k8s-manifests-path containing ${VAR_NAME} placeholders
+      #      are processed with envsubst to replace them with actual values
+      #   4. Kustomize build then runs on the substituted manifests
+      #
+      # Format: ENV_VAR_NAME=/ssm/path (one per line)
+      #   - ENV_VAR_NAME: The placeholder name used in manifests (e.g., ${KEYCLOAK_URL})
+      #   - /ssm/path: The SSM parameter path relative to /{environment} prefix
+      #
+      # ─────────────────────────────────────────────────────────────────────────
+      # AVAILABLE SSM PARAMETERS (from Infrastructure)
+      # ─────────────────────────────────────────────────────────────────────────
+      
+      # Whether to fail the workflow if an SSM parameter is not found
+      # Default: false (missing parameters are skipped with a warning)
+      # ssm-fail-on-missing: false
+
+      # Dry-run mode - preview deployment without making actual changes
+      # Useful for validating manifests and seeing what would be deployed
+
+      #dry-run: false
+      dry-run: ${{ inputs.dry_run }}
+
+    # Inherit all secrets from the calling workflow
+    # This passes credentials or other secrets to the reusable workflow
+    # AWS does not require any additional secrets for this workflow since it uses GitHub OIDC for AWS credentials
+    # but this allows more flexibility if additional secrets are needed in the future (e.g. for non-AWS deployments)
+    # secrets: inherit
