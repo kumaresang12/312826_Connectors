@@ -143,10 +143,10 @@ jobs:
       ecr-repository: "reinvention-ai/connectors-web-console"
 
       # Path to the Dockerfile relative to the repository root
-      dockerfile: Dockerfile
+      dockerfile: web-console/Dockerfile
 
       # Docker build context directory (. = repository root)
-      docker-context: "web-console"
+      docker-context: ".."
 
       # Primary image tag - using git commit SHA for traceability
       # This ensures every build has a unique, immutable tag
@@ -212,7 +212,7 @@ jobs:
       # Useful for validating manifests and seeing what would be deployed
 
       #dry-run: false
-      dry-run: ${{ inputs.dry_run }}
+      dry-run: false
 
     # Inherit all secrets from the calling workflow
     # This passes credentials or other secrets to the reusable workflow
