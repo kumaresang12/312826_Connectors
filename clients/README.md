@@ -97,6 +97,7 @@ python clients/connectors/s3/rest_client.py --mode northbound \
 
 ## GitHub client — `connectors/github/`
 
+
 Tools: `list_issues`, `list_pull_requests`, `list_commits`, `get_issue`,
 `get_repo`. Two connections are exposed (`acme-github-eu`,
 `acme-github-bmadx`), so MCP calls need a `connection` handle.
