@@ -1,0 +1,21 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: connector-framework
+
+resources:
+  - namespace.yaml
+  - deployment.yaml
+  - service.yaml
+  - pvc.yaml
+  - ingress.yaml
+
+commonLabels:
+  app.kubernetes.io/name: demo-postgres
+  app.kubernetes.io/part-of: connector-framework
+  app.kubernetes.io/managed-by: kustomize
+
+images:
+  - name: cf/demo-postgres
+    newName: cf/demo-postgres
+    newTag: latest

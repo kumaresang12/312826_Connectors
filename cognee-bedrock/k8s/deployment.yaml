@@ -1,0 +1,85 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cognee
+  namespace: connector-framework
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: cognee }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: cognee }
+    spec:
+      containers:
+        - name: cognee
+          image: reinvention-ai/cognee-bedrock:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            # Single-user mode. Tenant isolation is already done upstream: the
+            # adapter writes one Cognee dataset per (tenant, corpus) pair and
+            # the worker is the only writer.
+            - { name: ENABLE_BACKEND_ACCESS_CONTROL, value: "false" }
+            - { name: DEFAULT_USER_EMAIL, value: "default_user@example.com" }
+            - { name: DEFAULT_USER_PASSWORD, value: "default_password" }
+            # Embedded stores on the mounted volumes: no Postgres/Neo4j needed.
+            - { name: VECTOR_DB_PROVIDER, value: "lancedb" }
+            - { name: GRAPH_DATABASE_PROVIDER, value: "kuzu" }
+            - { name: LLM_PROVIDER, value: "bedrock" }
+            # No `bedrock/` prefix: cognee's adapter passes
+            # custom_llm_provider="bedrock" to LiteLLM itself, so a prefix here
+            # would be sent as part of the model name.
+            - { name: LLM_MODEL, value: "us.anthropic.claude-opus-4-7" }
+            - { name: LLM_MAX_COMPLETION_TOKENS, value: "32768" }
+            # The only knob that actually raises Bedrock's output ceiling —
+            # BedrockAdapter drops max_completion_tokens on the floor. Graph
+            # extraction returns every entity and edge in a chunk as ONE tool
+            # call, so running out truncates the JSON and the document ends up
+            # stored but absent from the graph.
+            - { name: LLM_ARGS, value: '{"max_tokens": 32768}' }
+            # Claude on Bedrock rejects `outputConfig.format`, which is what
+            # LiteLLM renders json_schema_mode as; tool_call is its native
+            # structured-output route.
+            - { name: LLM_INSTRUCTOR_MODE, value: "tool_call" }
+            # Embeddings must be configured too — cognee falls back to OpenAI
+            # for whichever half is unset, and validates the EMBEDDING_* group
+            # all-or-nothing. This one DOES need the LiteLLM prefix.
+            - { name: EMBEDDING_PROVIDER, value: "bedrock" }
+            - { name: EMBEDDING_MODEL, value: "bedrock/amazon.titan-embed-text-v2:0" }
+            - { name: EMBEDDING_DIMENSIONS, value: "1024" }
+            # The preflight costs up to 30s of boot and cannot pass without
+            # credentials, which are optional here.
+            - { name: COGNEE_SKIP_CONNECTION_TEST, value: "true" }
+          envFrom:
+            # AWS/Bedrock credentials. Optional: absent or empty means
+            # documents land but the graph is never built.
+            - secretRef:
+                name: cognee-bedrock
+                optional: true
+          ports:
+            - { containerPort: 8000, name: http }
+          volumeMounts:
+            - { name: data, mountPath: /app/cognee/.data_storage }
+            - { name: system, mountPath: /app/cognee/.cognee_system }
+          readinessProbe:
+            # The image ships no curl or wget; python is guaranteed since it
+            # is the application.
+            exec:
+              command:
+                - "python"
+                - "-c"
+                - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"
+            # First boot initialises the embedded databases — be patient before
+            # counting failures.
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 200m, memory: 1Gi }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: cognee-data }
+        - name: system
+          persistentVolumeClaim: { claimName: cognee-system }

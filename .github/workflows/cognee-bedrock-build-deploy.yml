@@ -1,0 +1,98 @@
+name: Cognee Bedrock Build and Deploy
+run-name: Cognee Bedrock Build and Deploy | env=${{ github.event.inputs.environment || 'n/a' }} | deploy=${{ github.event.inputs.deploy || 'false' }}
+
+on:
+  # Uncomment this section when you are ready for a full automated build+deploy
+  # push:
+  #   branches:
+  #     - feat/RIAI-001-filtered-files-from-mono-repo
+  #     - main
+  #     - dev
+  #   paths:
+  #     - 'backend/**'
+  #     - '!**.md'
+  #     - '!docs/**'
+  #   tags:
+  #     - 'v*'
+
+  # pull_request:
+  #   branches:
+  #     - dev
+  #   paths:
+  #     - 'backend/**'
+  #     - '!**.md'
+  #     - '!docs/**'
+
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment for Deployment"
+        required: true
+        type: choice
+        options:
+          - devops11
+          - devops15
+          - dev01
+          - demo01
+          - uat01
+          - demo02
+        default: "devops11"
+
+      deploy:
+        description: "Deploy to Kubernetes after build"
+        required: false
+        type: boolean
+        default: false
+
+      dry-run:
+        description: "Dry-run deployment (preview only)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  id-token: write
+  actions: read
+
+jobs:
+  build-and-deploy:
+    name: Build & Deploy
+    uses: Accenture-NEU/312826_ci-cd/.github/workflows/py-k8s-build-deploy.yml@dev
+    with:
+      # Working directory where the application source code is located
+      # Prefixed automatically to dockerfile, docker-context, and k8s-manifests-path
+      working-directory: cognee-bedrock
+
+      # Target environment (devops11, devops15, dev01, etc.)
+      environment: ${{ inputs.environment }}
+
+      # Python test and lint configuration
+      python-version: "3.11"
+      skip-tests: true
+      install-method: editable
+      requirements-file: requirements.txt
+      lint-paths: "src tests"
+      coverage-threshold: "0"
+
+      # ECR / Docker build configuration
+      ecr-repository: "reinvention-ai/cognee-bedrock"
+      dockerfile: Dockerfile
+      docker-context: ".."
+      image-tag: ${{ github.sha }}
+
+      # Kubernetes deployment configuration
+      deploy: ${{ inputs.deploy }}
+      k8s-namespace: "connector-framework"
+      k8s-manifests-path: cognee-bedrock/k8s/
+      k8s-deployment-name: cognee
+      image-placeholder: reinvention-ai/cognee-bedrock:latest
+      use-kustomize: true
+
+      # Dry-run mode
+      dry-run: ${{ inputs.dry-run }}
+
+    secrets:
+      secret-parameters: |
+        GITHUB_URL=${{ secrets.RIAI_AGENT_SOURCE_CODE_REPO }}
+        GIT_PAT_TOKEN=${{ secrets.RIAI_CICD_CROSS_REPO_TOKEN_INLINE }}

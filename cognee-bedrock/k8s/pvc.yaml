@@ -1,0 +1,37 @@
+# Cognee — the Enterprise Memory backend.
+#
+# Built rather than pulled: the published image ships neither half of the
+# `cognee[aws]` extra, and supplying AWS credentials at all requires both. See
+# deploy/local/memory/cognee.Dockerfile.
+#
+# A credential-free boot is deliberately valid. Graph building (cognify) is the
+# only stage needing an LLM, and the ingestion adapter logs a cognify failure
+# instead of failing the ingest — so documents still land and stay searchable
+# by content without any AWS access. Bedrock credentials, when you have them,
+# come from the optional `cognee-bedrock` Secret that up.sh creates from your
+# environment or deploy/local/.env.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cognee-data
+  namespace: connector-framework
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: gp2-encrypted
+  resources:
+    requests:
+      storage: 8Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cognee-system
+  namespace: connector-framework
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: gp2-encrypted
+  resources:
+    requests:
+      storage: 4Gi
+
+
