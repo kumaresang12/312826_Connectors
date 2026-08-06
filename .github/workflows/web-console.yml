@@ -6,19 +6,7 @@ run-name: Connectors Web Console Build and Deploy
 
 on:
   push:
-    branches:
-      - main
-      - dev
-      - feat/**
-    tags:
-      - 'v*'
-    paths:
-      - 'packages/canvas/web/**'
-      - 'packages/canvas/library/**'
-      - 'web-console/**'
-      - 'deploy/k8s/manifests/web-console/**'
-      - '!**.md'
-      - '!docs/**'
+
 
   workflow_dispatch:
     inputs:
